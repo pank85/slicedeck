@@ -53,6 +53,8 @@ MAX_BYTES = 32 * 1024 * 1024
 
 MAX_EXPANDED_MEMBER = 64 * 1024 * 1024
 MAX_EXPANDED_TOTAL = 128 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 4096
+"""Cap on ZIP members, matching the browser preflight in ``app/vendor/view3mf``."""
 MAX_COORDINATE_MM = 1_000_000_000
 
 _UNIT_MM = {"micron": 0.001, "millimeter": 1.0, "centimeter": 10.0,
@@ -375,6 +377,174 @@ def _archive_members(path: Path) -> list[tuple[zipfile.ZipInfo, bytes]]:
         raise
     except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, OSError, EOFError, RuntimeError, NotImplementedError) as exc:
         raise PreviewError(f"{path.name} is not a readable 3MF archive") from exc
+
+
+def _ambiguous_member_name(name: str) -> bool:
+    """Names the browser parser rejects: absolute, backslash or ``..`` paths."""
+    return (not name or "\0" in name or name.startswith("/")
+            or "\\" in name or ".." in name.split("/"))
+
+
+def _3mf_zip_entries(data: bytes) -> list[tuple[str, int, int, int, memoryview]]:
+    """Reconcile raw ZIP offsets/headers before either runtime inflates a member.
+
+    Only classic, single-disk stored/deflated ZIPs are used by the browser. Do not let
+    ZipFile repair offsets (e.g. for a prepended archive) or normalize member names.
+    """
+    end = len(data)
+    while True:
+        end = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557), end)
+        if end < 0:
+            raise zipfile.BadZipFile("missing ZIP end record")
+        if end + 22 <= len(data) and end + 22 + struct.unpack_from("<H", data, end + 20)[0] == len(data):
+            break
+    _, disk, cd_disk, disk_count, count, cd_size, cd_start, _ = struct.unpack_from("<4s4H2IH", data, end)
+    if (disk or cd_disk or disk_count != count or count == 0xffff
+            or cd_size == 0xffffffff or cd_start == 0xffffffff
+            or cd_start + cd_size != end or not data.startswith(b"PK\x03\x04")):
+        raise zipfile.BadZipFile("unsupported or inconsistent ZIP directory")
+    if count > MAX_ARCHIVE_MEMBERS:
+        raise PreviewError(f"archive has more than {MAX_ARCHIVE_MEMBERS} members")
+    entries = []
+    ranges = []
+    ptr = cd_start
+    for _ in range(count):
+        if ptr + 46 > end:
+            raise zipfile.BadZipFile("truncated ZIP directory")
+        (signature, _, _, flags, method, _, _, crc, compressed, expanded,
+         name_len, extra_len, comment_len, member_disk, _, _, local) = struct.unpack_from(
+            "<4s6H3I5H2I", data, ptr)
+        next_ptr = ptr + 46 + name_len + extra_len + comment_len
+        if (signature != b"PK\x01\x02" or next_ptr > end or member_disk
+                or 0xffffffff in (compressed, expanded, local)
+                or flags & ~0x080e or method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+            raise zipfile.BadZipFile("unsupported or damaged ZIP member")
+        name_bytes = data[ptr + 46:ptr + 46 + name_len]
+        name = name_bytes.decode("utf-8")
+        if local + 30 > cd_start:
+            raise zipfile.BadZipFile("truncated ZIP local header")
+        (signature, _, local_flags, local_method, _, _, local_crc,
+         local_compressed, local_expanded, local_name_len, local_extra_len) = struct.unpack_from(
+            "<4s5H3I2H", data, local)
+        payload = local + 30 + local_name_len + local_extra_len
+        stop = payload + compressed
+        if (signature != b"PK\x03\x04" or local_flags != flags or local_method != method
+                or data[local + 30:local + 30 + local_name_len] != name_bytes
+                or stop > cd_start):
+            raise zipfile.BadZipFile("ZIP central and local headers disagree")
+        expected = (crc, compressed, expanded)
+        actual = (local_crc, local_compressed, local_expanded)
+        if flags & 8:
+            # Streaming ZIP writers may leave local fields zero and append a descriptor.
+            if any(value not in (0, wanted) for value, wanted in zip(actual, expected)):
+                raise zipfile.BadZipFile("ZIP local sizes disagree")
+            if stop + 12 <= cd_start and struct.unpack_from("<3I", data, stop) == expected:
+                member_end = stop + 12
+            elif (data[stop:stop + 4] == b"PK\x07\x08" and stop + 16 <= cd_start
+                  and struct.unpack_from("<3I", data, stop + 4) == expected):
+                member_end = stop + 16
+            else:
+                raise zipfile.BadZipFile("ZIP data descriptor disagrees")
+        else:
+            if actual != expected:
+                raise zipfile.BadZipFile("ZIP central and local sizes disagree")
+            member_end = stop
+        ranges.append((local, member_end))
+        entries.append((name, method, crc, expanded, memoryview(data)[payload:stop]))
+        ptr = next_ptr
+    if ptr != end:
+        raise zipfile.BadZipFile("ZIP directory size disagrees")
+    ranges.sort()
+    if any(left[1] > right[0] for left, right in zip(ranges, ranges[1:])):
+        raise zipfile.BadZipFile("overlapping ZIP members")
+    return entries
+
+
+def _3mf_member_chunks(raw: memoryview, method: int):
+    """Measure actual output, never ZipExtFile's declared-size-truncated output."""
+    decoder = zlib.decompressobj(-zlib.MAX_WBITS) if method == zipfile.ZIP_DEFLATED else None
+    for offset in range(0, len(raw), 65536):
+        pending = raw[offset:offset + 65536]
+        if decoder is None:
+            yield pending
+            continue
+        while True:
+            chunk = decoder.decompress(pending, 65536)
+            yield chunk
+            if decoder.unused_data:
+                raise zipfile.BadZipFile("trailing data in ZIP deflate stream")
+            pending = decoder.unconsumed_tail
+            # Drain bounded output even when zlib consumed the last input byte.
+            if not pending and len(chunk) < 65536:
+                break
+    if decoder is not None and not decoder.eof:
+        raise zipfile.BadZipFile("incomplete ZIP deflate stream")
+
+
+def _validate_3mf_bytes(data: bytes, label: str) -> None:
+    """Validate an entire archive in memory, including every member's expansion."""
+    try:
+        entries = _3mf_zip_entries(data)
+        seen: set[str] = set()
+        declared = 0
+        for name, _, _, expanded, _ in entries:
+            if _ambiguous_member_name(name):
+                raise PreviewError(f"{label} has an ambiguous archive member name")
+            key = name.lower()
+            if key in seen:
+                raise PreviewError(f"{label} has duplicate archive member names")
+            seen.add(key)
+            declared += expanded
+            if expanded > MAX_EXPANDED_MEMBER or declared > MAX_EXPANDED_TOTAL:
+                raise PreviewError(f"{label} exceeds the 3MF expanded data limit")
+
+        model: bytes | None = None
+        total = 0
+        for name, method, crc, expanded, raw in entries:
+            is_model = name.lower() == MODEL_MEMBER.lower()
+            chunks: list[bytes] = []
+            count = checksum = 0
+            for chunk in _3mf_member_chunks(raw, method):
+                count += len(chunk)
+                total += len(chunk)
+                if count > MAX_EXPANDED_MEMBER or total > MAX_EXPANDED_TOTAL:
+                    raise PreviewError(f"{label} exceeds the 3MF expanded data limit")
+                checksum = zlib.crc32(chunk, checksum)
+                if is_model:
+                    chunks.append(bytes(chunk))
+            if count != expanded or checksum != crc:
+                raise zipfile.BadZipFile("ZIP expanded size or CRC disagrees")
+            if is_model:
+                model = b"".join(chunks)
+        if model is None:
+            raise PreviewError(f"{label} has no 3MF model part ({MODEL_MEMBER})")
+        try:
+            ET.fromstring(model)
+        except (ET.ParseError, ValueError) as exc:
+            raise PreviewError(f"{label} has a malformed 3MF model part") from exc
+    except PreviewError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, UnicodeError, struct.error, OSError, EOFError) as exc:
+        raise PreviewError(f"{label} is not a readable 3MF archive") from exc
+
+
+def snapshot_3mf(path: Path) -> bytes:
+    """Read a 3MF once and return exactly the bytes that passed the archive preflight.
+
+    The browser inflates this archive itself, so every member the browser will touch is
+    validated here: names, duplicates, encryption, compression method and both declared
+    and streamed expanded sizes. Serve the returned snapshot — reopening ``path`` after
+    validation could hand out a file replaced by a concurrent scale/reset.
+    """
+    try:
+        with path.open("rb") as source:
+            data = source.read(MAX_BYTES + 1)
+    except OSError as exc:
+        raise PreviewError(f"{path.name}: cannot read the file ({exc.strerror})") from exc
+    if len(data) > MAX_BYTES:
+        raise PreviewError(f"{path.name} is larger than the {MAX_BYTES // (1024 * 1024)} MB preview limit")
+    _validate_3mf_bytes(data, path.name)
+    return data
 
 
 def _role(obj: _Object, settings_ids: set[int]) -> str:

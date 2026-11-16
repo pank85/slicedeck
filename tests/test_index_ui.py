@@ -1537,14 +1537,15 @@ def test_the_last_job_block_offers_preview_and_slice_for_a_staged_job(page):
 const assert = require('assert');
 const elements = {};
 for (const id of ['uploadLatest', 'uploadLatestBody', 'uploadLatestPrint', 'uploadLatestGcode',
-                  'uploadLatestFromLayer', 'uploadLatestPreview', 'uploadLatestStl', 'uploadLatestDelete', 'uploadLatestReslice']) {
+                  'uploadLatestFromLayer', 'uploadLatestPreview', 'uploadLatestStl', 'uploadLatest3mf',
+                  'uploadLatestDelete', 'uploadLatestReslice']) {
   elements[id] = {hidden:false, textContent:'', dataset:{}, setAttribute(k,v){this[k]=v;}};
 }
 const $ = s => elements[s.slice(1)];
 const renderJobBody = () => '';
 const jobPrintable = j => j.status === 'sliced' && !j.error;
 const reslicePending = new Set();
-''' + function_body(page, "setUploadLatest") + "\n}\n" + r'''
+''' + function_body(page, "jobHas3mf") + "\n}\n" + function_body(page, "setUploadLatest") + "\n}\n" + r'''
 // 1. Non-reslice staged upload -> preview hidden
 const stagedNonReslice = {id:'j1', status:'awaiting_confirm', filename:'part.stl'};
 setUploadLatest(stagedNonReslice);
@@ -1604,7 +1605,7 @@ const assert = require('assert');
 const esc = s => s;
 const renderJobBody = () => '';
 const jobPrintable = j => j.status === 'sliced' && !j.error;
-''' + function_body(page, "renderJobRow") + "\n}\n" + r'''
+''' + function_body(page, "jobHas3mf") + "\n}\n" + function_body(page, "renderJobRow") + "\n}\n" + r'''
 // 1. Non-reslice staged job has Print options but no Preview
 const row1 = renderJobRow({id:'j1', status:'awaiting_confirm'});
 assert.ok(row1.includes('Print options'));
@@ -2349,6 +2350,7 @@ def test_job_groups_and_plate_rendering_in_node(page):
     fins_summary = function_body(page, "finsSummary") + "\n}"
     format_plate_label = function_body(page, "formatPlateLabel") + "\n}"
     render_job_body = function_body(page, "renderJobBody") + "\n}"
+    job_has_3mf = function_body(page, "jobHas3mf") + "\n}"
     render_job_row = function_body(page, "renderJobRow") + "\n}"
     render_job_group = function_body(page, "renderJobGroup") + "\n}"
     render_jobs_list = function_body(page, "renderJobsList") + "\n}"
@@ -2366,6 +2368,7 @@ const assert = require("assert");
 {fins_summary}
 {format_plate_label}
 {render_job_body}
+{job_has_3mf}
 {render_job_row}
 {render_job_group}
 {render_jobs_list}
@@ -2385,7 +2388,7 @@ const makeEl = id => ({{
 const elements = {{}};
 for (const id of [
   "uploadLatest", "uploadLatestBody", "uploadLatestPrint", "uploadLatestGcode",
-  "uploadLatestFromLayer", "uploadLatestPreview", "uploadLatestStl",
+  "uploadLatestFromLayer", "uploadLatestPreview", "uploadLatestStl", "uploadLatest3mf",
   "uploadLatestReslice", "uploadLatestDelete"
 ]) {{
   elements[id] = makeEl(id);
@@ -2401,6 +2404,7 @@ function openFromLayer(id) {{ calls.push(["from-layer", id]); }}
 function del(id) {{ calls.push(["delete", id]); }}
 function openPreview(id) {{ calls.push(["preview", id]); }}
 function openStlPreview(id) {{ calls.push(["stl-preview", id]); }}
+function openThreeMfPreview(id) {{ calls.push(["3mf-preview", id]); }}
 function createReslice(id) {{ calls.push(["reslice", id]); }}
 function openJobOptions(id) {{ calls.push(["options", id]); }}
 

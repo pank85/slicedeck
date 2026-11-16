@@ -23,7 +23,7 @@ browser ──upload──► SliceDeck ──OrcaSlicer CLI──► plate_1.gc
 - **Browser-to-printer workflow:** stage STL, OBJ, 3MF or ZIP uploads, select presets and print
   options, slice with OrcaSlicer, and explicitly send completed G-code to a ready printer.
 - **Prepare and preview:** configure supports and brim, auto-orient or shrink compatible models,
-  optionally generate support fins, and preview finned models and sliced toolpaths.
+  optionally generate support fins, preview 3MF models locally, finned models and sliced toolpaths.
 - **Keep working on a job:** download, reprint or delete G-code; create an independent reslice draft,
   change its settings or proportionally resize its model; or generate G-code to print from a layer.
 - **Manage printers and presets:** store multiple Moonraker connections, associate printer and process
@@ -74,6 +74,70 @@ Completed slices offer a G-code toolpath preview and download; jobs can be repri
 shifting the remaining layers down to the bed so the printed portions can be joined. When available,
 you can use the printer's last recorded layer. This is not an in-place resume: check the preview,
 adhesion and generated G-code before printing; not every model or G-code file is suitable.
+
+## Local 3MF preview
+
+A staged or completed job whose model is a `.3mf` offers **3MF preview** on its row. The dialog
+fetches `/api/jobs/{id}/3mf` from the same origin, then parses and renders the archive entirely in
+the browser with the vendored [view3mf](#acknowledgements) scripts. The model bytes go from the
+portal to your browser and nowhere else: no CDN, iframe, telemetry or third-party service is
+involved, and opening a preview does not upload, slice or print anything.
+
+The viewer scripts load on first use, not on the dashboard. They are served uncompressed by the
+existing `/vendor` mount: `view3mf-parser.js` is 45,952 bytes and `view3mf-viewer.js` is 31,573 bytes
+(77,525 bytes combined, roughly 24 KB gzipped when your proxy compresses). The
+byte-identical upstream `view3mf-panel.js` (8,333 bytes) ships for provenance and tests but the
+dialog never loads it; all three vendored scripts total 85,858 bytes.
+
+Requirements and bounds:
+
+- A current Chrome, Edge, Firefox or Safari with **WebGL** and the **deflate-raw**
+  `DecompressionStream` API. Without either, the dialog explains what is missing instead of showing
+  an empty scene.
+- Input is capped at **32 MiB** and **450,000 rendered triangles**; expanded archive members are
+  bounded as well. Larger or malformed files fail with a specific message rather than a partial
+  scene.
+- Brush-paint attributes are limited to **17,749 hexadecimal characters** and supported subdivision
+  depth 6. Malformed, truncated or over-limit paint fails closed.
+
+What it reads: mesh objects referenced directly by a validated, nonempty build, PrusaSlicer
+extruder colours and brush paint
+(`slic3rpe:mmu_segmentation`), virtual extruders from `Metadata/full_spectrum.json`, and volume
+ranges from `Metadata/Slic3r_PE_model.config`. **Prusa-specific colour therefore appears only when
+that metadata is present**: generic 3MF meshes render in the neutral default `#CCCCCC`, not in their
+intended materials.
+Mesh resources absent from the build are not rendered.
+
+What it does not do:
+
+- **Unsupported structures fail closed** with an explicit error instead of rendering something
+  misleading: nested `<components>`, external `p:path` production parts, the same object placed more
+  than once in the build, archives with extra `.model` parts, unknown units or compression,
+  duplicate member names, damaged archives and invalid or over-limit geometry.
+- Missing or empty builds, duplicate resource IDs and unresolved build references are rejected.
+  Geometry attributes use exact names and complete valid numeric values, not attribute suffixes or
+  numeric prefixes.
+- Core XML namespace prefixes (including the portal's resized-model output) are supported when
+  declared on the root. Nested namespace declarations, even redundant ones, and foreign namespaces
+  colliding with core element names fail closed. This bounded reader is not a general XML validator.
+- Generic 3MF base materials, colour groups, composites, **textures**, transparency, **beam
+  lattices** and **slice stacks** are not implemented and may not be represented. Viewer gloss
+  controls are presentation only, not imported physical material properties.
+- It is not a slicer and not a printability check. A clean render says only that this parser could
+  read the mesh; supports, overhangs, wall thickness, print settings and actual printed results are
+  still OrcaSlicer's job. Do not treat it as proof that any specific 3MF will print as shown or that
+  every conforming 3MF renders identically.
+
+Drag to orbit, scroll or use **+**/**−** to zoom, arrow keys to orbit and **Home** to reset; the
+canvas takes focus, and **Close** or Escape returns focus to the button that opened the dialog.
+Closing during loading aborts the request and discards a late parse result.
+
+Maintenance: the vendored files are a small maintained fork owned by the SliceDeck maintainers, not
+an unmodified upstream drop. Only `view3mf-parser.js` differs from the pinned Azuzula/view3mf revision;
+its bounds, validation and English error codes are documented in
+[`app/vendor/view3mf/NOTICE`](app/vendor/view3mf/NOTICE), which also lists the pinned revision,
+hashes and the update-and-rehash procedure. Re-run `python -m pytest tests/test_3mf_viewer.py
+tests/test_3mf_preview_ui.py -q` after any vendor update.
 
 ## Reslice an existing job
 
@@ -317,6 +381,13 @@ Limits worth knowing before you tick the box:
 
 G-code toolpath preview uses [gcode-preview](https://github.com/remcoder/gcode-preview),
 licensed under the MIT License.
+
+The local 3MF preview vendors [view3mf](https://github.com/Azuzula/view3mf) by Azuzula, pinned at
+revision `5e3260fc8183694259ae6d77c6c28ff59f287133` and licensed under the MIT License. The upstream
+copyright notice, per-file hashes and sizes, the disclosed parser hardening and the update procedure
+are in [`app/vendor/view3mf/NOTICE`](app/vendor/view3mf/NOTICE); the complete license text is in
+[`app/vendor/view3mf/LICENSE`](app/vendor/view3mf/LICENSE). No upstream sample models or demos are
+redistributed.
 
 Support fins (optional designed-in breakaway supports) are based on the **Support Fins** project by
 Matthew Trahan (gittrahan) — <https://github.com/gittrahan/support-fins> — licensed under the MIT

@@ -1,0 +1,106 @@
+view3mf — vendored third-party component
+========================================
+
+Source: https://github.com/Azuzula/view3mf
+Pinned revision: 5e3260fc8183694259ae6d77c6c28ff59f287133
+Copyright (c) 2026 Azuzula
+License: MIT. The complete upstream LICENSE is in ./LICENSE. This NOTICE is
+provenance and modification disclosure; it does not replace or modify LICENSE.
+
+Upstream files at the pinned revision (SHA-256, bytes)
+------------------------------------------------------
+view3mf-parser.js  2d047a238b9eed354d090f9fb596d26813d149bc547139347f0782de7b863d54   27238
+view3mf-viewer.js  233a95b5d0c40a3a15bea35d057f09f087c4d7c1005711d043cca3c508d6859e   31573
+view3mf-panel.js   01cbf940bcc0e12dca71f62a6f089fab3e64c1fb9550567db0b821dd4b42cfde    8333
+LICENSE            080deb34ca8e0feb543ac14f102d7c7b11dd3b9b7a52131b6493d425b258dc35    1064
+
+Vendored files in this directory (SHA-256, bytes)
+-------------------------------------------------
+view3mf-parser.js  83613bea8afdc3733fdecd0fa30ffd7f33746228d9e922f5e9c48d59d462db20   45952
+view3mf-viewer.js  233a95b5d0c40a3a15bea35d057f09f087c4d7c1005711d043cca3c508d6859e   31573
+view3mf-panel.js   01cbf940bcc0e12dca71f62a6f089fab3e64c1fb9550567db0b821dd4b42cfde    8333
+LICENSE            080deb34ca8e0feb543ac14f102d7c7b11dd3b9b7a52131b6493d425b258dc35    1064
+
+Local modifications
+-------------------
+Only view3mf-parser.js was modified. The renderer and panel are byte-identical
+to the pinned revision.
+
+- Replaced the unbounded ZIP reader with bounded interpretation: end-of-central-
+  directory and central-directory bounds, local-versus-central header agreement,
+  duplicate and case-ambiguous member rejection, unsupported/encrypted
+  compression rejection, and per-member/total expanded-byte limits enforced while
+  inflating (not after `arrayBuffer()`).
+- Added pre-GPU mesh validation: finite vertex coordinates, valid triangle vertex
+  indices, 12-number finite build transforms, plausible volume ranges, unit
+  conversion to millimetres, and triangle/vertex/extruder caps. New validation
+  errors carry a stable `code` property so the portal can show its own English
+  text instead of parser internals.
+- Exported `LIMITS` for the portal/tests. Pre-existing non-security messages stay
+  in upstream Czech; all new bounded-validation messages are English.
+- Bounded the attribute lookup to its tag. Upstream `indexOf(name, from)` scanned
+  to the end of the model for every absent attribute, which made a large painted
+  model quadratic; the bounded form keeps the 450k-triangle cap usable.
+- Normalize core element prefixes only when bound to the 3MF core namespace at
+  the root, including ElementTree output from the portal's real scale helper.
+  Foreign/undeclared core-name collisions, namespaced core attributes, nested
+  namespace declarations, DTDs and ambiguous namespace bindings fail closed.
+  Comments/CDATA cannot inject scanner tags. Production path aliases still fail;
+  root-bound Prusa paint aliases retain their paint/expansion interpretation.
+  This is a bounded lexical adapter, not a general XML parser; scoped namespace
+  declarations (even redundant ones) require a future namespace-aware reader.
+- No rendering, styling, material, upload, network or telemetry behaviour was
+  added. `view3mf-viewer.js` and `view3mf-panel.js` are unchanged.
+- Review F1: render only direct build references. Validate unique positive
+  resource IDs, resolvable item references, nonempty meshes/build, core parent/
+  closing-tag relationships and single build/resources/mesh containers.
+  Unreferenced mesh resources no longer appear at identity.
+- Review F3: exact, quote-aware attribute token lookup replaces substring lookup,
+  including slicer metadata. Coordinates/transforms require complete finite
+  decimal lexemes; indices/IDs require integer lexemes. Namespace ceilings stay.
+- Review F4: paint bits are read lazily, with a pre-decode 17749-hex-character cap
+  (maximum complete depth-6 tree: 1365 branches plus 4096 extended-state leaves).
+  Empty/nonhex/oversized, truncated, over-depth and trailing paint data fail
+  closed. No implicit missing zero bits: a four-way zero-state split is encoded
+  as "00003", not truncated "3". Both v1/v2 extruder escapes remain supported.
+
+Limits (mirrors app/preview.py)
+-------------------------------
+Input archive            32 MiB
+Expanded member          64 MiB
+Expanded total          128 MiB
+Archive members          4096
+Rendered triangles      450000 (including painted-triangle expansion)
+Vertices                1350000
+Extruders               512
+Coordinate magnitude    1e9 mm
+
+Compatibility ceiling
+---------------------
+- Read: PrusaSlicer extruder colours, brush paint
+  (`slic3rpe:mmu_segmentation`), virtual extruders from
+  `Metadata/full_spectrum.json`, and `Metadata/Slic3r_PE_model.config` volume
+  ranges. Generic non-Prusa meshes render in a default colour (#CCCCCC).
+- Not implemented: generic 3MF base materials, colour groups, composites,
+  textures, transparency, beam lattices and slice stacks. Viewer gloss controls
+  are presentation only, not imported physical material properties.
+- Fail closed with an explicit error code: objects with `<components>`, external
+  `p:path` production parts, repeated build instances of one object, archives
+  with extra `.model` parts, unsupported units/compression, malformed archives,
+  invalid geometry and over-limit geometry. A partial scene is never silently
+  rendered in place of an unsupported hierarchy.
+- Upstream STL/OBJ support is inherited but does not add a new portal action.
+
+Redistribution and network
+--------------------------
+The scripts are served locally by the portal's existing `/vendor` static mount
+and copied into the Docker image (`COPY app /app`). No CDN, remote iframe,
+telemetry, remote model URL, upload or third-party service was added. No
+upstream demo or sample models are vendored. The caller supplies model bytes
+from the portal's same-origin path and parses them in the browser.
+
+Update procedure
+----------------
+Re-pin the upstream revision, copy the exact three JS files and LICENSE,
+re-apply or rebase the parser hardening, recompute every hash and size above,
+then run `python -m pytest tests/test_3mf_viewer.py -q`.

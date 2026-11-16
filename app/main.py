@@ -19,6 +19,7 @@ Endpoints
     GET    /api/jobs/{id}        job status + stats
     GET    /api/jobs/{id}/gcode  download the sliced gcode
     GET    /api/jobs/{id}/stl    the job's own STL, for preview before slice
+    GET    /api/jobs/{id}/3mf    the job's own 3MF archive, for the local viewer
     POST   /api/jobs/{id}/print  upload the gcode to Moonraker and start it
     DELETE /api/jobs/{id}        remove job directory and its sliced output
     DELETE /api/jobs             remove every finished job (skips active ones)
@@ -52,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import archives
@@ -762,6 +763,63 @@ def job_stl_path(jid: str, job: dict) -> Path:
     if len(matches) == 1:
         return matches[0]
     raise HTTPException(409, "this job has no STL")
+
+
+def job_3mf_path(jid: str, job: dict) -> Path:
+    """The job's own 3MF archive inside its upload directory.
+
+    The current filename wins over the original upload. A current name ending in ``.3mf``
+    that is missing or unusable fails closed instead of showing stale original geometry;
+    the original is only consulted when the current model is not a 3MF at all.
+    """
+    upload = job_dir(jid) / "upload"
+    if upload.is_symlink() or not upload.is_dir():
+        raise HTTPException(409, "this job has no 3MF model")
+    try:
+        upload_root = upload.resolve()
+    except OSError as exc:
+        raise HTTPException(409, "this job has no 3MF model") from exc
+    gcode = gcode_path(jid, job)
+    blocked = None
+    if gcode is not None:
+        try:
+            blocked = gcode.resolve()
+        except OSError:
+            blocked = None
+
+    def usable(path: Path) -> Path | None:
+        try:
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".3mf":
+                return None
+            resolved = path.resolve()
+            if resolved.parent != upload_root or resolved == blocked:
+                return None
+        except OSError:
+            return None
+        return resolved
+
+    for raw in (job.get("filename"), job.get("original")):
+        if not raw:
+            continue
+        try:
+            name = Path(str(raw)).name
+        except ValueError as exc:
+            raise HTTPException(409, "this job has no 3MF model") from exc
+        if Path(name).suffix.lower() != ".3mf":
+            continue
+        found = usable(upload / name)
+        if found is None:
+            raise HTTPException(409, "this job has no 3MF model")
+        return found
+    raise HTTPException(409, "this job has no 3MF model")
+
+
+def inline_disposition(name: str) -> str:
+    """A header-safe inline filename; job.json is operator-editable, headers are not."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).name).strip("._-") or "model"
+    if not safe.lower().endswith(".3mf"):
+        safe += ".3mf"
+    return f'inline; filename="{safe}"'
 
 
 def slice_profile(job: dict) -> tuple[dict[str, Path], dict[str, bool]]:
@@ -2443,6 +2501,21 @@ def api_job_stl(jid: str):
     job = read_job(jid)
     path = job_stl_path(jid, job)
     return FileResponse(path, media_type="model/stl", filename=path.name)
+
+
+@app.get("/api/jobs/{jid}/3mf")
+def api_job_3mf(jid: str):
+    """The job's own 3MF archive for the local viewer. Never the sliced gcode."""
+    with STAGE_LOCK:
+        job = read_job(jid)
+        path = job_3mf_path(jid, job)
+        try:
+            data = preview.snapshot_3mf(path)
+        except (preview.PreviewError, OSError) as exc:
+            raise HTTPException(409, "this job has no 3MF model") from exc
+    return Response(data, media_type="model/3mf",
+                    headers={"Content-Disposition": inline_disposition(path.name),
+                             "Cache-Control": "no-store"})
 
 
 @app.post("/api/jobs/{jid}/print")

@@ -1085,13 +1085,15 @@ input[type=checkbox]{
 .dialog-actions .btn-primary{ margin-left:auto; }
 #confirmDlg{ width:min(94vw,460px); }
 #previewDlg,
-#stlPreviewDlg{
+#stlPreviewDlg,
+#threemfPreviewDlg{
   width:min(96vw,1160px);
   max-width:96vw;
   max-height:92vh;
 }
 #previewDlg[open],
-#stlPreviewDlg[open]{
+#stlPreviewDlg[open],
+#threemfPreviewDlg[open]{
   display:flex;
   flex-direction:column;
   gap:12px;
@@ -1180,7 +1182,8 @@ input[type=checkbox]{
 /* ---------- responsive ---------- */
 @media (max-width:640px){
   #previewDlg,
-  #stlPreviewDlg{
+  #stlPreviewDlg,
+  #threemfPreviewDlg{
     width:100vw;
     max-width:100vw;
     height:100dvh;
@@ -1245,7 +1248,8 @@ input[type=checkbox]{
   .form-actions .btn-primary{ margin-left:0; flex-basis:100%; }
   .dialog{ border-radius:var(--radius-lg); }
   #previewDlg,
-  #stlPreviewDlg{ width:96vw; }
+  #stlPreviewDlg,
+  #threemfPreviewDlg{ width:96vw; }
   .preview-stage{ height:min(48vh,420px); min-height:200px; }
   .section-head .btn{ margin-left:0; width:100%; }
   .key-row{ flex-wrap:wrap; }
@@ -1410,6 +1414,12 @@ input[type=checkbox]{
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/></svg>
               STL preview
+            </button>
+            <button type="button" class="btn" id="uploadLatest3mf"
+                    data-act="3mf-preview" aria-label="3MF preview of this job" hidden>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/></svg>
+              3MF preview
             </button>
             <button type="button" class="btn" id="uploadLatestReslice" data-act="reslice" hidden>Reslice…</button>
             <button type="button" class="btn btn-danger" id="uploadLatestDelete"
@@ -1728,6 +1738,24 @@ input[type=checkbox]{
   <p id="stlPreviewBusy" role="status" aria-live="polite" hidden></p>
   <div class="dialog-actions preview-actions">
     <button type="button" class="btn" id="stlPreviewClose">Close</button>
+  </div>
+</dialog>
+
+<dialog id="threemfPreviewDlg" class="dialog" aria-labelledby="threemfPreviewTitle"
+        aria-describedby="threemfPreviewHint threemfPreviewNote">
+  <h2 id="threemfPreviewTitle" tabindex="-1">3MF preview</h2>
+  <p id="threemfPreviewHint" class="hint">The job's 3MF is read locally in this browser with view3mf. Drag to orbit, scroll or use + and − to zoom, arrow keys to orbit and Home to reset.</p>
+  <div class="preview-stage">
+    <canvas id="threemfPreviewCanvas" tabindex="0" role="img"
+            aria-label="3-D preview of the 3MF model. Drag to rotate, scroll or plus and minus to zoom, arrow keys to orbit, Home to reset." hidden></canvas>
+  </div>
+  <p id="threemfPreviewSummary" class="mono" role="status" aria-live="polite"></p>
+  <p id="threemfPreviewNote" class="hint">Colours come from PrusaSlicer extruder data. Materials, textures, component instancing and 3MF extensions may not be represented.</p>
+  <p id="threemfPreviewError" class="err" role="alert" hidden></p>
+  <p id="threemfPreviewBusy" role="status" aria-live="polite" hidden></p>
+  <div class="dialog-actions preview-actions">
+    <button type="button" class="btn" id="threemfPreviewReset" hidden>Reset view</button>
+    <button type="button" class="btn" id="threemfPreviewClose">Close</button>
   </div>
 </dialog>
 
@@ -2389,6 +2417,7 @@ function onJobAction(ev) {
   else if (btn.dataset.act === "delete") del(btn.dataset.ref);
   else if (btn.dataset.act === "preview") openPreview(btn.dataset.ref, btn);
   else if (btn.dataset.act === "stl-preview") openStlPreview(btn.dataset.ref, btn);
+  else if (btn.dataset.act === "3mf-preview") openThreeMfPreview(btn.dataset.ref, btn);
   else if (btn.dataset.act === "reslice") createReslice(btn.dataset.ref, btn);
   else if (btn.dataset.act === "options") openJobOptions(btn.dataset.ref);
 }
@@ -2673,6 +2702,14 @@ function renderJobRow(j) {
                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/></svg>
             STL preview
           </button>`;
+  /* independent of print eligibility and of the STL action: a job is previewable as
+     3MF when either its current or its original filename is a .3mf */
+  const threemfPreview = jobHas3mf(j) ? `
+          <button type="button" class="btn" data-act="3mf-preview" data-ref="${esc(j.id)}" aria-label="3MF preview of ${esc(j.filename || j.original || "this job")}">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 4 7.5"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/></svg>
+            3MF preview
+          </button>` : "";
   /* a staged job has nothing to print yet, but it can still be reviewed or configured from here */
   const staged = j.status === "awaiting_confirm" && !j.error ? `
           ${j.kind === "reslice" ? `<button type="button" class="btn" data-act="preview" data-ref="${esc(j.id)}">Resume reslice</button>` : ""}
@@ -2684,6 +2721,7 @@ function renderJobRow(j) {
         <div class="job-actions">
           ${staged}
           ${stlPreview}
+          ${threemfPreview}
           ${j.reslice?.eligible ? `<button type="button" class="btn" data-act="reslice" data-ref="${esc(j.id)}">Reslice…</button>` : ""}
           ${actions}
           <button type="button" class="btn btn-danger" data-act="delete" data-ref="${esc(j.id)}">
@@ -2704,6 +2742,7 @@ function setUploadLatest(job) {
         fromLayer = $("#uploadLatestFromLayer"),
         preview = $("#uploadLatestPreview"),
         stl = $("#uploadLatestStl"),
+        threemf = $("#uploadLatest3mf"),
         remove = $("#uploadLatestDelete");
   if (!job) { box.hidden = true; return; }
   box.hidden = false;
@@ -2743,6 +2782,9 @@ function setUploadLatest(job) {
   stl.hidden = false;
   stl.dataset.ref = job.id;
   stl.setAttribute("aria-label", `STL preview of ${name}`);
+  threemf.hidden = !jobHas3mf(job);
+  threemf.dataset.ref = threemf.hidden ? "" : job.id;
+  threemf.setAttribute("aria-label", `3MF preview of ${name}`);
   const reslice = $("#uploadLatestReslice");
   reslice.hidden = !job.reslice?.eligible;
   reslice.dataset.ref = job.id;
@@ -3852,6 +3894,371 @@ function initStlPreview() {
   dlg.addEventListener("close", cleanupStlPreview);
 }
 
+/* ---------------- 3MF preview (vendored view3mf, local only) ---------------- */
+/* The viewer scripts load on first use: the dashboard does not pay for them until a
+   user opens a 3MF, and nothing is requested from outside /vendor/view3mf/. */
+const THREEMF_SCRIPTS = ["/vendor/view3mf/view3mf-parser.js", "/vendor/view3mf/view3mf-viewer.js"];
+let threemfVendorLoad = null;
+
+function loadThreeMfVendor() {
+  if (threemfVendorLoad) return threemfVendorLoad;
+  threemfVendorLoad = Promise.all(THREEMF_SCRIPTS.map(src => new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = false;                 // parser before viewer, like the vendor order
+    s.onload = () => resolve();
+    s.onerror = () => {
+      const err = new Error("The local 3MF viewer did not load. Reload the page and try again.");
+      err.previewMessage = err.message;
+      reject(err);
+    };
+    document.head.appendChild(s);
+  }))).catch(err => { threemfVendorLoad = null; throw err; });
+  return threemfVendorLoad;
+}
+
+/* Task 2 serves the current .3mf first and falls back to the original, so either name
+   makes the action available. Print eligibility is deliberately irrelevant. */
+function jobHas3mf(j) {
+  return !!j && [j.filename, j.original].some(name => /\.3mf$/i.test(String(name || "")));
+}
+
+/* One preview instance owns one generation at a time. Every await re-checks the
+   generation, so a close or a newer open drops an older fetch/parse result instead of
+   painting it into the dialog. The factory takes its DOM/runtime seam from `options`
+   so the lifecycle is exercised in Node without a browser. */
+function createThreeMfPreview(options = {}) {
+  const doc = options.doc || document;
+  const win = options.win || window;
+  const loadVendor = options.loadVendor;
+  const fetchImpl = options.fetch || ((url, init) => win.fetch(url, init));
+  const viewerApi = options.viewerApi || (() => win.View3mf);
+  const makeViewer = options.makeViewer || ((canvas, opts) => new (viewerApi().Viewer)(canvas, opts));
+  const inputLimit = 32 * 1024 * 1024;
+  const state = { generation: 0, viewer: null, controller: null, reader: null, surface: null,
+    returnFocus: null, returnAction: null, model: null };
+
+  const errors = {
+    VIEW3MF_INPUT_TOO_LARGE: "This 3MF file is larger than the 32 MB preview limit.",
+    VIEW3MF_BAD_ARCHIVE: "This 3MF file is damaged or is not a valid ZIP archive.",
+    VIEW3MF_ARCHIVE_LIMIT: "This 3MF archive expands beyond the preview limit.",
+    VIEW3MF_DUPLICATE_MEMBER: "This 3MF archive contains duplicate or ambiguous file names.",
+    VIEW3MF_UNSUPPORTED_COMPRESSION: "This 3MF archive uses a compression method the preview cannot read.",
+    VIEW3MF_UNSUPPORTED_COMPONENTS: "This 3MF uses nested components, which the preview cannot show faithfully.",
+    VIEW3MF_UNSUPPORTED_EXTERNAL_PARTS: "This 3MF references external model parts, which the preview cannot show faithfully.",
+    VIEW3MF_UNSUPPORTED_INSTANCES: "This 3MF places the same model more than once, which the preview cannot show faithfully.",
+    VIEW3MF_UNSUPPORTED_MODEL_PARTS: "This 3MF contains multiple model parts, which the preview cannot show faithfully.",
+    VIEW3MF_UNSUPPORTED_UNIT: "This 3MF uses a unit the preview does not recognise.",
+    VIEW3MF_INVALID_GEOMETRY: "This 3MF contains invalid mesh geometry.",
+    VIEW3MF_INVALID_TRANSFORM: "This 3MF contains an invalid build transform.",
+    VIEW3MF_INVALID_RANGE: "This 3MF contains an invalid painted range.",
+    VIEW3MF_EXCESSIVE_GEOMETRY: "This 3MF has more triangles than the preview can display safely.",
+  };
+
+  function el(id) {
+    const node = doc.getElementById(id);
+    if (!node) throw new Error("The 3MF preview is missing #" + id + ".");
+    return node;
+  }
+  function setBusy(text) {
+    const node = el("threemfPreviewBusy");
+    node.hidden = !text;
+    node.textContent = text || "";
+  }
+  function setError(text) {
+    const node = el("threemfPreviewError");
+    node.hidden = !text;
+    node.textContent = text || "";
+  }
+  function previewError(message) {
+    const err = new Error(message);
+    err.previewMessage = message;
+    return err;
+  }
+  /* Parser errors carry a stable code. Anything without one gets a plain English
+     fallback: upstream's remaining Czech strings and stack traces never reach the UI. */
+  function failure(err) {
+    if (err && typeof err.previewMessage === "string") return err.previewMessage;
+    const code = err && err.code;
+    return (code && errors[code]) ||
+      "This 3MF file could not be read. It may be damaged, or use a structure the local preview does not support.";
+  }
+  function releaseContext(gl) {
+    try { if (gl) gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch (_) {}
+  }
+  function unsupportedReason() {
+    if (typeof win.DecompressionStream !== "function")
+      return "This browser cannot decompress 3MF archives. Use a current Chrome, Edge, Firefox or Safari.";
+    try { new win.DecompressionStream("deflate-raw"); }
+    catch (_) {
+      return "This browser cannot read the compressed archive inside a 3MF file. Use a current Chrome, Edge, Firefox or Safari.";
+    }
+    let gl = null;
+    try {
+      const probe = doc.createElement("canvas");
+      gl = probe.getContext("webgl2") || probe.getContext("webgl");
+    } catch (_) {}
+    finally { releaseContext(gl); }
+    return gl ? "" : "This browser could not start WebGL, which the 3D preview needs. Enable hardware acceleration and reload.";
+  }
+  async function readBody(response, limit, generation) {
+    if (!response.body || typeof response.body.getReader !== "function")
+      throw previewError("This browser cannot stream the 3MF preview. Use a current browser.");
+    const reader = response.body.getReader();
+    state.reader = reader;
+    let bytes = new Uint8Array(Math.min(limit, 65536)), size = 0, complete = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (generation !== state.generation) return null;
+        if (done) { complete = true; break; }
+        if (value.byteLength > limit - size)
+          throw previewError("This 3MF file is larger than the 32 MB preview limit.");
+        if (size + value.byteLength > bytes.length) {
+          const grown = new Uint8Array(Math.min(limit, Math.max(bytes.length * 2, size + value.byteLength)));
+          grown.set(bytes);
+          bytes = grown;
+        }
+        bytes.set(value, size);
+        size += value.byteLength;
+      }
+      return bytes.buffer.slice(0, size);
+    } finally {
+      if (state.reader === reader) state.reader = null;
+      if (!complete) { try { reader.cancel().catch(() => {}); } catch (_) {} }
+      reader.releaseLock();
+    }
+  }
+  function summary(model, name) {
+    const rendered = model && model.stats && Number.isFinite(model.stats.rendered)
+      ? model.stats.rendered
+      : (model && model.positions ? model.positions.length / 9 : 0);
+    const size = model && model.bbox && Array.isArray(model.bbox.size) ? model.bbox.size : null;
+    const dims = size && size.length === 3
+      ? size.map(v => (Math.round(v * 10) / 10).toFixed(1)).join(" × ") + " mm"
+      : "";
+    return [name, rendered + " triangles", dims].filter(Boolean).join(" · ");
+  }
+  function resetUi() {
+    const canvas = doc.getElementById("threemfPreviewCanvas");
+    if (canvas) canvas.hidden = true;
+    const reset = doc.getElementById("threemfPreviewReset");
+    if (reset) reset.hidden = true;
+    const sum = doc.getElementById("threemfPreviewSummary");
+    if (sum) sum.textContent = "";
+    setBusy("");
+    setError("");
+  }
+  /* Abort the request, drop the model and release the viewer's listeners/GPU objects.
+     A parse already running on this thread is not cancellable; its caller checks the
+     generation and throws the result away. */
+  function stop() {
+    if (state.controller) { try { state.controller.abort(); } catch (_) {} }
+    state.controller = null;
+    if (state.reader) { try { state.reader.cancel().catch(() => {}); } catch (_) {} }
+    state.reader = null;
+    if (state.viewer) { try { state.viewer.dispose(); } catch (_) {} }
+    state.viewer = null;
+    const surface = state.surface;
+    state.surface = null;
+    if (surface) {
+      for (const [type, listener, opts] of surface.listeners)
+        surface.canvas.removeEventListener(type, listener, opts);
+      releaseContext(surface.gl);
+      // The pinned viewer leaves shaders/listeners behind, including on constructor
+      // failure. Drop the entire owned canvas too, so no reopen reuses that lifetime.
+      surface.canvas.replaceWith(surface.canvas.cloneNode(false));
+    }
+    state.model = null;
+  }
+  function fail(message) {
+    stop();
+    resetUi();
+    setError(message);
+    const close = doc.getElementById("threemfPreviewClose");
+    if (close) close.focus();
+  }
+  function handleClose() {
+    let back = state.returnFocus;
+    const action = state.returnAction;
+    state.returnFocus = null;
+    state.returnAction = null;
+    state.generation++;
+    stop();
+    resetUi();
+    // Polling replaces Jobs rows; restore the same job/action, never a neighbouring row.
+    if (back && !doc.contains(back)) {
+      back = action && Array.from(doc.querySelectorAll("#jobs [data-act][data-ref]")).find(
+        button => button.dataset.act === action.act && button.dataset.ref === action.ref &&
+          !button.disabled && !button.hidden
+      );
+      back = back || doc.getElementById("jobsTitle");
+    }
+    if (back && doc.contains(back)) back.focus();
+  }
+  function reset() {
+    const viewer = state.viewer;
+    if (!viewer) return;
+    let reduced = false;
+    try { reduced = !!(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+    catch (_) {}
+    viewer.resetView(!reduced);
+  }
+  function onKey(ev) {
+    const viewer = state.viewer;
+    if (!viewer) return;
+    const controls = (viewer.opt && viewer.opt.controls) || {};
+    const minPhi = typeof controls.minPhi === "number" ? controls.minPhi : 0.02;
+    const maxPhi = typeof controls.maxPhi === "number" ? controls.maxPhi : Math.PI - 0.02;
+    const step = ev.shiftKey ? 0.3 : 0.12;
+    switch (ev.key) {
+      case "ArrowLeft": viewer.theta -= step; break;
+      case "ArrowRight": viewer.theta += step; break;
+      case "ArrowUp": viewer.phi = Math.max(minPhi, viewer.phi - step); break;
+      case "ArrowDown": viewer.phi = Math.min(maxPhi, viewer.phi + step); break;
+      case "+": case "=": viewer.radius = Math.max(viewer.base * 0.12, viewer.radius * 0.9); break;
+      case "-": case "_": viewer.radius = Math.min(viewer.base * 8, viewer.radius * 1.1); break;
+      case "Home": case "0":
+        ev.preventDefault();
+        reset();
+        return;
+      default: return;
+    }
+    ev.preventDefault();
+    viewer.anim = null;
+    viewer.needsRender = true;
+  }
+  async function open(id, trigger) {
+    if (!id) return;
+    const generation = ++state.generation;
+    stop();
+    state.returnFocus = trigger && typeof trigger.focus === "function" ? trigger : null;
+    state.returnAction = trigger && trigger.dataset && trigger.dataset.act && trigger.dataset.ref
+      ? { act: trigger.dataset.act, ref: trigger.dataset.ref } : null;
+
+    const dlg = el("threemfPreviewDlg");
+    el("threemfPreviewTitle").textContent = "3MF preview";
+    el("threemfPreviewReset").hidden = true;
+    el("threemfPreviewSummary").textContent = "";
+    setError("");
+    setBusy("Checking the browser…");
+    if (typeof dlg.showModal === "function") { if (!dlg.open) dlg.showModal(); }
+    else dlg.setAttribute("open", "");
+    el("threemfPreviewTitle").focus();
+
+    /* Check the real capabilities before downloading anything: a browser without
+       WebGL or deflate-raw cannot render this archive. */
+    const reason = unsupportedReason();
+    if (reason) { if (generation === state.generation) fail(reason); return; }
+
+    try {
+      setBusy("Loading the local 3MF viewer…");
+      await loadVendor();
+      if (generation !== state.generation) return;
+      const api = viewerApi();
+      if (!api || typeof api.parse !== "function" || typeof api.Viewer !== "function")
+        throw previewError("The local 3MF viewer did not load. Reload the page and try again.");
+
+      setBusy("Downloading the 3MF model…");
+      const controller = new win.AbortController();
+      state.controller = controller;
+      const response = await fetchImpl(`/api/jobs/${encodeURIComponent(id)}/3mf`, {
+        signal: controller.signal,
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (generation !== state.generation) return;
+      const limit = Math.min(inputLimit, (api.LIMITS && api.LIMITS.inputBytes) || inputLimit);
+      if (!response.ok) {
+        let detail = "";
+        try {
+          const raw = await readBody(response, Math.min(limit, 65536), generation);
+          if (generation !== state.generation) return;
+          const body = JSON.parse(new TextDecoder().decode(raw));
+          detail = body && typeof body.detail === "string" ? body.detail : "";
+        } catch (_) {}
+        if (generation !== state.generation) return;
+        throw previewError(detail || "This job has no previewable 3MF model.");
+      }
+      const type = String(response.headers.get("content-type") || "").toLowerCase();
+      if (!type.startsWith("model/3mf"))
+        throw previewError("The server returned an unexpected file for this 3MF preview.");
+      if (Number(response.headers.get("content-length") || 0) > limit)
+        throw previewError("This 3MF file is larger than the 32 MB preview limit.");
+      const buffer = await readBody(response, limit, generation);
+      if (generation !== state.generation) return;
+
+      const disposition = String(response.headers.get("content-disposition") || "");
+      const named = disposition.match(/filename="?([^"';]+)"?/);
+      const name = named ? named[1] : "";
+      if (name) el("threemfPreviewTitle").textContent = "3MF preview: " + name;
+
+      setBusy("Reading the 3MF model…");
+      /* AbortController stops the network read only. parse() is a bounded synchronous
+         job on this thread; a close after this await drops its result at the guard. */
+      const model = await api.parse(buffer, { name: name || "model.3mf" });
+      if (generation !== state.generation) return;
+      state.model = model;
+
+      setBusy("Preparing the 3D view…");
+      const canvas = el("threemfPreviewCanvas");
+      canvas.hidden = false;
+      const surface = { canvas, gl: null, listeners: [] };
+      state.surface = surface; // Own partial constructor work before it can throw.
+      const add = canvas.addEventListener, getContext = canvas.getContext;
+      canvas.addEventListener = function(type, listener, opts) {
+        surface.listeners.push([type, listener, opts]);
+        return add.call(this, type, listener, opts);
+      };
+      canvas.getContext = function(...args) {
+        const gl = getContext.apply(this, args);
+        if (gl) surface.gl = gl;
+        return gl;
+      };
+      try {
+        state.viewer = makeViewer(canvas, {
+          upAxis: "z",
+          autoRotate: { enabled: false },
+          bed: { enabled: false },
+        });
+      } finally {
+        canvas.addEventListener = add;
+        canvas.getContext = getContext;
+      }
+      state.viewer.setModel(model);
+      if (generation !== state.generation) { stop(); return; }
+
+      el("threemfPreviewSummary").textContent = summary(model, name);
+      el("threemfPreviewReset").hidden = false;
+      setBusy("");
+      canvas.focus();
+    } catch (err) {
+      if (generation !== state.generation) return;
+      fail(failure(err));
+    }
+  }
+  function init() {
+    const dlg = el("threemfPreviewDlg");
+    el("threemfPreviewClose").addEventListener("click", () => { if (dlg.open) dlg.close(); });
+    el("threemfPreviewReset").addEventListener("click", reset);
+    dlg.addEventListener("close", handleClose);
+    dlg.addEventListener("keydown", ev => {
+      if (ev.target && ev.target.id === "threemfPreviewCanvas") onKey(ev);
+    });
+  }
+
+  return { open, reset, handleKey: onKey, init, state };
+}
+
+let threeMfPreview = null;
+function openThreeMfPreview(id, trigger) {
+  if (threeMfPreview) threeMfPreview.open(id, trigger);
+}
+function initThreeMfPreview() {
+  threeMfPreview = createThreeMfPreview({ loadVendor: loadThreeMfVendor });
+  threeMfPreview.init();
+}
+
 function initPreview() {
   const canvas = $("#previewCanvas"), dlg = $("#previewDlg");
   $("#resliceSave").addEventListener("click", ev => withPreviewBusy("Saving settings…", async () => { const button = $("#resliceSave"); button.disabled = true; try { await saveResliceSettings(); toast("Draft settings saved"); } catch (e) { previewActionError("Settings not saved: " + e.message); } finally { button.disabled = false; } }));
@@ -4282,6 +4689,7 @@ function boot() {
   $("#supportFins").addEventListener("change", applyPrintOptionsConstraints);
   initPreview();
 initStlPreview();
+  initThreeMfPreview();
   initSupportFins();
   initFromLayer();
 

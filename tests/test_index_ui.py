@@ -123,13 +123,12 @@ def test_profile_edit_controls_live_in_the_printer_card(page):
                  "fitHint", "supportFins", "profFile", "profNotes"):
         assert page.count(f'id="{elem}"') == 1, elem
 
-    # Settings keeps only the visibility toggle, under the renamed heading
-    assert 'id="optHideProfiles"' in page[settings:]
+    # Settings exposes the terminal instead of administration controls
+    assert 'id="piTerminal"' in page[settings:]
     assert 'id="optSupports"' not in page[settings:]
     assert 'id="optBrim"' not in page[settings:]
     assert 'id="optAutoOrient"' not in page[settings:]
     assert 'id="optShrinkFit"' not in page[settings:]
-    assert '<h2 id="optionsTitle">Interface</h2>' in page
 
 
 def test_hide_profiles_hides_machine_and_process_but_keeps_filament(page):
@@ -266,8 +265,6 @@ def test_only_supports_and_brim_claim_the_preset_was_updated(page):
     assert 'const PRESET_OPTIONS = new Set(["supports", "brim"]);' in page
 
     save = function_body(page, "saveOption")
-    assert ('key === "hide_profiles" ? "" : (PRESET_OPTIONS.has(key) ? "Process preset updated" : "Saved")'
-            in save)
     assert 'if (key !== "hide_profiles" && PRESET_OPTIONS.has(key)) await loadProfile();' in save
     assert save.count("await loadProfile()") == 1
 
@@ -313,15 +310,6 @@ def test_machine_change_autoselects_a_compatible_process(page):
     explained = handler.index("Active process was not listed for this machine — selected ")
     assert fetched < refused < no_save < saved < explained
     assert '"No process is listed for this machine' in page   # the refused case says so
-
-    # the printer form resolves its pairing the same way instead of submitting one the
-    # machine does not permit (and clears back to "inherit" when nothing is listed)
-    printer = slice_between(page, '$("#pfMachine").addEventListener("change",', "\n  });")
-    assert "fetchPresets(machineRel)" in printer
-    assert "processListedFor(list, row.rel, machineRel)" in printer
-    assert printer.index("fetchPresets(machineRel)") < printer.index('fillPaired("#pfProcess"')
-    assert 'fillPaired("#pfProcess", "process", list.process, keep ? current' in printer
-    assert 'permitted.length ? permitted[0].rel : ""' in printer
 
 
 def test_refused_machine_change_restores_the_persisted_machine(page):
@@ -409,154 +397,20 @@ def test_every_element_id_the_script_looks_up_exists_in_the_markup(page):
 
 
 # ---------------------------------------------------------------- printer form
-def test_printer_form_offers_inherit_and_pairing_options(page):
-    form = slice_between(page, 'id="printerForm"', "</form>")
-    assert 'id="pfMachine"' in form
-    assert 'id="pfProcess"' in form
-    assert 'id="pfMachine"' in page[page.index('id="viewSettings"'):]
-
-    assert 'INHERIT_PRESET = "Inherit current profile"' in page
-    assert '`<option value="">${esc(INHERIT_PRESET)}</option>`' in page
-    assert 'profiles: {machine: $("#pfMachine").value || null, process: $("#pfProcess").value || null}' in page
-
-    # editing loads the stored pairing (and filters its process list by its machine)
-    assert "populatePairing(" in function_body(page, "editPrinter")
-    assert 'fillPaired("#pfProcess", "process", list.process' in function_body(page, "populatePairing")
-    # the chip line names the paired presets
-    assert "printer-pair" in page
-    assert "presetName(" in function_body(page, "renderPrinters")
 
 
-def test_the_env_printer_gets_a_profiles_row_action(page):
-    """The env-seeded row is the one that is pairing-editable but not editable.
-
-    It owns the machine/process pairing, so it needs an action of its own: on a
-    single-printer deployment it is the only row, and without this button the two selects
-    in the form below it are unreachable. The gate is pinned as the expression, not as a
-    substring, because ``pairing_editable`` also appears in the row's other lookups — and
-    an editable row keeps its pairing inside Edit, so it must not get a second button.
-    """
-    render = function_body(page, "renderPrinters")
-    assert "const pairingBtn = p.pairing_editable && !p.editable ? `" in render
-
-    button = slice_between(render, "const pairingBtn =", '` : "";')
-    assert 'data-act="pairing"' in button
-    assert 'data-ref="${esc(p.id)}"' in button
-    assert '<button type="button" class="btn" data-act="pairing"' in button
-    assert '<svg class="icon"' in button           # same icon row as its neighbours
-    assert "\n        Profiles\n" in button
-
-    # the button reaches the markup, and the editable-gated pair is left as it was
-    assert "${edit}${pairingBtn}${remove}" in render
-    assert "const edit = p.editable ? `" in render
-    assert "const remove = p.editable ? `" in render
-    edit = slice_between(render, "const edit = p.editable ?", '` : "";')
-    assert 'data-act="pairing"' not in edit, "an editable row pairs through Edit"
 
 
-def test_edit_pairing_locks_the_credentials_and_relabels_the_form(page):
-    """Pairing-only mode must not offer a rename: PATCH /api/printers/env 400s on
-    name/url/api_key, so those inputs are locked and the two selects are the whole form."""
-    body = function_body(page, "editPairing")
-    assert "if (!p || !p.pairing_editable) return;" in body
-    assert "pairingOnly = id;" in body
-    for sel in ("#pfName", "#pfUrl", "#pfKey", "#btnRevealKey"):
-        assert f'$("{sel}").disabled = true' in body, sel
-
-    # the presets come from the shared loader — a second fetch here would be a duplicate
-    assert 'await populatePairing(pairing.machine || "", pairing)' in body
-    assert "fetch(" not in body and "fetchPresets" not in body
-
-    assert '"#formTitle").textContent = `Profiles — ${p.name}`' in body
-    assert '"#btnPrinterSave").textContent = "Save profiles"' in body
-    assert '"#btnPrinterCancel").hidden = false' in body
 
 
-def test_leaving_pairing_only_mode_unlocks_the_credentials(page):
-    """Profiles then Edit, without a submit or a Cancel in between.
-
-    Both entry points write the same form, so the one that is not pairing-only has to
-    clear the flag and unlock the inputs ``editPairing`` locked — otherwise the next
-    submit patches the wrong printer from disabled fields.
-    """
-    edit = function_body(page, "editPrinter")
-    assert "pairingOnly = null;" in edit
-    for sel in ("#pfName", "#pfUrl", "#pfKey", "#btnRevealKey"):
-        assert f'$("{sel}").disabled = false' in edit, sel
-    assert '$("#formTitle").textContent = "Edit printer"' in edit
 
 
-def test_submitting_the_pairing_patches_only_the_profiles(page):
-    """PATCH /api/printers/<env id> with ``{profiles: …}`` and nothing else."""
-    assert "let pairingOnly = null;" in page
-    body = function_body(page, "submitPrinter")
-    branch = slice_between(body, "if (pairingOnly) {", "\n    return;")
-
-    assert "/api/printers/${pairingOnly}" in branch
-    assert 'method: "PATCH"' in branch
-    assert ('body: JSON.stringify({profiles: {machine: $("#pfMachine").value || null, '
-            'process: $("#pfProcess").value || null}})') in branch
-    # nothing the env endpoint rejects travels in this body
-    assert "name:" not in branch
-    assert "url:" not in branch
-    assert "api_key" not in branch
-
-    assert '"Profiles updated"' in branch
-    for call in ("resetPrinterForm();", "await loadPrinters();", "refreshPrinter();"):
-        assert call in branch, call
-
-    # the save rewrote profile.json, so the dashboard has to reload it after the printer
-    # list: otherwise #selMachine keeps the previous machine and the next process save
-    # posts it back to /api/profile/select, silently reverting the pairing just saved
-    load = "await loadProfile().catch(() => {});"
-    assert load in branch, "the pairing branch must refresh the profile card"
-    assert (branch.index("await loadPrinters();") < branch.index("refreshPrinter();")
-            < branch.index(load)), "loadProfile() must run after loadPrinters/refreshPrinter"
-
-    # the create/edit path stays where it was, behind this branch
-    assert "const editing = Boolean(editingId);" in body
-    assert 'method: editing ? "PATCH" : "POST"' in body
-    assert 'toast(editing ? "Printer updated" : "Printer added")' in body
 
 
-def test_submitting_the_printer_form_refreshes_the_profile_card(page):
-    """The create/edit branch repoints a printer's pairing too, so it reloads the card.
-
-    Editing the active printer's machine/process writes profile.json just like the
-    pairing branch does; without the reload #selMachine keeps the old machine and the
-    next process save posts it back to /api/profile/select.
-    """
-    body = function_body(page, "submitPrinter")
-    store = body[body.index("const editing = Boolean(editingId);"):]
-
-    load = "await loadProfile().catch(() => {});"
-    assert load in store, "the printer-form save branch must refresh the profile card"
-    assert (store.index("await loadPrinters();") < store.index("refreshPrinter();")
-            < store.index(load)), "loadProfile() must run after loadPrinters/refreshPrinter"
-    # the reload stays inside the try, on the success side of the error toast
-    assert store.index("toast(editing ? \"Printer updated\"") < store.index(load) < store.index("catch (e) {")
 
 
-def test_resetting_the_printer_form_leaves_pairing_only_mode(page):
-    """Cancel and every successful submit land here, so the plain form has to come back."""
-    body = function_body(page, "resetPrinterForm")
-    assert "pairingOnly = null;" in body
-    for sel in ("#pfName", "#pfUrl", "#pfKey", "#btnRevealKey"):
-        assert f'$("{sel}").disabled = false' in body, sel
-    assert '$("#formTitle").textContent = "Add printer"' in body
-    assert '$("#btnPrinterSave").textContent = "Add printer"' in body
-    # the process list still snaps back to the unfiltered one
-    assert 'populatePairing("", null)' in body
 
 
-def test_the_printer_list_delegates_the_pairing_action(page):
-    handler = slice_between(page, '$("#printerList").addEventListener("click",', "\n  });")
-    assert 'act === "pairing"' in handler
-    assert "editPairing(ref)" in handler
-    for other in ('act === "use"', 'act === "test"', 'act === "edit"', 'act === "delete"'):
-        assert other in handler, other
-    # defined above the wiring that binds it
-    assert page.index("async function editPairing(") < page.index("function boot()")
 
 
 # ---------------------------------------------------------------- upload
@@ -1225,63 +1079,10 @@ def test_the_printer_tab_reads_its_url_from_the_always_200_route(page):
 
 
 # ---------------------------------------------------------------- per-printer embedded UI url
-def test_the_printer_form_offers_a_labelled_web_ui_url_field(page):
-    """The address is a property of a printer, so it is edited in the printer form."""
-    form = slice_between(page, 'id="printerForm"', "</form>")
-    field = slice_between(form, 'id="pfUiUrl"', "</p>")
-    assert 'type="url"' in field
-    assert 'name="ui_url"' in field
-    assert 'aria-describedby="pfUiUrlHint"' in field
-    assert 'placeholder="http://' in field
-
-    label = slice_between(form, 'for="pfUiUrl"', "</label>")
-    assert "Web UI URL" in label
-
-    hint = slice_between(form, 'id="pfUiUrlHint"', "</p>")
-    for needle in ("Printer", "browser", "mixed content", "Moonraker"):
-        assert needle in hint, needle
-    assert "empty" in hint                       # blank = no embedded UI, not an error
-
-    # it belongs with the connection fields, above the presets
-    assert form.index('id="pfUrl"') < form.index('id="pfKey"') < form.index('id="pfUiUrl"')
-    assert form.index('id="pfUiUrl"') < form.index('id="pfMachine"')
-    # and it is a different control from the Moonraker address, never the same input
-    assert 'id="pfUiUrl" name="ui_url"' in form
-    assert 'id="pfUrl" name="url"' in form
 
 
-def test_the_web_ui_field_is_edited_sent_and_cleared(page):
-    edit = function_body(page, "editPrinter")
-    assert '$("#pfUiUrl").disabled = false' in edit
-    assert '$("#pfUiUrl").value = p.ui_url || ""' in edit
-
-    pairing = function_body(page, "editPairing")
-    assert '$("#pfUiUrl").disabled = true' in pairing     # the env printer's address is fixed
-    assert '$("#pfUiUrl").value = p.ui_url || ""' in pairing
-
-    reset = function_body(page, "resetPrinterForm")
-    assert '$("#pfUiUrl").disabled = false' in reset      # form.reset() empties the box
-
-    request = function_body(page, "submitPrinter")
-    # always sent, so an emptied box clears the stored address (the API spells that "")
-    assert 'ui_url: $("#pfUiUrl").value.trim(),' in request
-    branch = slice_between(request, "if (pairingOnly) {", "\n    return;")
-    assert "ui_url" not in branch, "the env endpoint rejects the deployment-owned field"
 
 
-def test_the_printer_list_shows_the_embedded_ui_address_when_set(page):
-    render = function_body(page, "renderPrinters")
-    line = slice_between(render, "const uiLine =", ': "";')
-
-    assert "p.ui_url" in line
-    assert "web UI" in line              # labelled, so it cannot read as the Moonraker URL
-    assert 'class="printer-pair"' in line
-    assert "${uiLine}" in render
-    assert render.index("printer-url mono") < render.index("${uiLine}")
-
-    # a long address wraps inside its row instead of widening the list
-    style = page[page.index("<style>"):page.index("</style>")]
-    assert re.search(r"\n\.printer-pair \.mono\s*\{[^}]*overflow-wrap:\s*anywhere", style)
 
 
 def test_switching_the_active_printer_reframes_the_tab(page):
@@ -2509,3 +2310,13 @@ assert.deepEqual(calls, [
 ]);
 """
     subprocess.run([node, "-e", js], check=True, capture_output=True, text=True)
+
+
+def test_settings_contains_terminal_not_admin_forms(page):
+    settings = slice_between(page, 'id="viewSettings"', "</section>")
+    assert 'id="piTerminal"' in settings
+    assert 'id="printerForm"' not in settings
+    assert 'id="printerList"' not in settings
+    assert 'id="optHideProfiles"' not in settings
+    for asset in ("xterm.js", "addon-fit.js", "/api/terminal/ws"):
+        assert asset in page

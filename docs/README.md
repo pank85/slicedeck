@@ -48,3 +48,5 @@ and host deployment are out of scope.
 Quoted error text is taken from the code that raises it (the `raise`/`HttpException`/`ProfileError`
 site). The one exception is the OrcaSlicer CLI's own `-17` / `251` messages, which come from the binary
 and are only recorded in this repo — that is stated where they appear.
+
+- [Pi terminal in Settings](pi-terminal.md)

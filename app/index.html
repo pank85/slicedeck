@@ -1319,6 +1319,12 @@ input[type=checkbox]{
   .view{ opacity:1; transform:none; }
 }
 </style>
+<link rel="stylesheet" href="/vendor/xterm/xterm.css">
+<script src="/vendor/xterm/xterm.js"></script>
+<script src="/vendor/xterm/addon-fit.js"></script>
+<style>
+.terminal-toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:1rem 0}.terminal-toolbar .btn{min-height:44px;min-width:44px}.terminal-status{flex:1 1 100%;font-size:1rem}.terminal-shell{background:#151a20;border:1px solid #53616c;border-radius:8px;padding:8px;min-width:0;height: min(65vh, 640px);min-height:300px;overflow:hidden}.terminal-shell:focus-within{outline:2px solid #70bfff;outline-offset:3px}#piTerminal{height:100%;width:100%}.terminal-shell .xterm{height:100%}
+</style>
 </head>
 <body>
 <a id="skip" href="#main">Skip to main content</a>
@@ -1622,75 +1628,15 @@ input[type=checkbox]{
   <!-- ================= settings ================= -->
   <section class="view" id="viewSettings" aria-labelledby="settingsTitle" hidden>
     <h1 id="settingsTitle" tabindex="-1">Settings</h1>
-    <p class="view-sub">Printers, credentials and interface options. API keys stay on this server.</p>
-    <p class="meta">The active printer is used for status, uploads and prints. Changes apply immediately.</p>
-    <p class="secret-note" id="secretNote">
-      API keys are encrypted at rest (<span class="mono">data/secret.key</span>). This portal has no login —
-      keep it on a trusted network.
-    </p>
-    <p class="warning" id="printerWarning" role="status" hidden></p>
-
-    <section class="card" aria-labelledby="optionsTitle">
-      <h2 id="optionsTitle">Interface</h2>
-      <div class="field">
-        <label><input type="checkbox" id="optHideProfiles"> Hide the machine and process pickers</label>
-      </div>
-      <p class="hint" id="optionsStatus" role="status" aria-live="polite"></p>
-    </section>
-
-    <ul class="printer-list" id="printerList" role="list"></ul>
-    <div class="empty" id="printerEmpty" hidden>
-      <p class="empty-title">No printers yet</p>
-      <p class="meta">Add your Moonraker URL and API key below. <span class="mono">.env</span> printers keep working as a fallback.</p>
+    <p class="view-sub">Configure printers and settings by talking to Pi.</p>
+    <p class="secret-note">This terminal can execute commands inside the container. Keep the portal on a trusted network.</p>
+    <div class="terminal-toolbar">
+      <span class="terminal-status" id="terminalStatus" role="status" aria-live="polite">Not connected</span>
+      <button type="button" class="btn" id="terminalCtrlC">Ctrl+C</button>
+      <button type="button" class="btn" id="terminalClear">Clear</button>
+      <button type="button" class="btn" id="terminalReconnect">Reconnect</button>
     </div>
-
-    <form class="card" id="printerForm" novalidate>
-      <h2 id="formTitle">Add printer</h2>
-      <p class="alert" id="formError" role="alert" tabindex="-1" hidden></p>
-      <div class="field">
-        <label for="pfName">Name</label>
-        <input id="pfName" name="name" type="text" maxlength="60" autocomplete="off"
-               placeholder="Voron 2.4" required>
-      </div>
-      <div class="field">
-        <label for="pfUrl">Moonraker URL</label>
-        <input id="pfUrl" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-               placeholder="http://voron.lan:7125" required>
-      </div>
-      <div class="field">
-        <label for="pfKey">API key</label>
-        <div class="key-row">
-          <input id="pfKey" name="api_key" type="password" autocomplete="off" spellcheck="false"
-                 aria-describedby="pfKeyHint">
-          <button type="button" class="btn" id="btnRevealKey" aria-pressed="false" aria-controls="pfKey">Show</button>
-        </div>
-        <p class="hint" id="pfKeyHint">Sent to the printer as <span class="mono">X-Api-Key</span> and stored encrypted.</p>
-      </div>
-      <div class="field">
-        <label for="pfUiUrl">Web UI URL <span class="meta">(optional)</span></label>
-        <input id="pfUiUrl" name="ui_url" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-               placeholder="http://voron.lan/" aria-describedby="pfUiUrlHint">
-        <p class="hint" id="pfUiUrlHint">
-          The Fluidd or Mainsail page framed in the <strong>Printer</strong> tab — not the Moonraker address
-          above. It is opened by <em>your browser</em>, so it has to be reachable from this device, and an
-          <span class="mono">http</span> page inside an <span class="mono">https</span> portal is blocked as
-          mixed content. Leave empty for no embedded UI.
-        </p>
-      </div>
-      <div class="field">
-        <label for="pfMachine">Machine preset</label>
-        <select id="pfMachine"></select>
-      </div>
-      <div class="field">
-        <label for="pfProcess">Process preset</label>
-        <select id="pfProcess"></select>
-        <p class="hint">Selecting this printer applies its presets to the active profile.</p>
-      </div>
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary" id="btnPrinterSave">Add printer</button>
-        <button type="button" class="btn" id="btnPrinterCancel" hidden>Cancel</button>
-      </div>
-    </form>
+    <div class="terminal-shell"><div id="piTerminal" role="region" aria-label="Pi terminal"></div></div>
   </section>
 </main>
 
@@ -1826,7 +1772,7 @@ function setView(name) {
     const head = VIEWS[name]().querySelector("h1");
     if (head) head.focus();
   }
-  if (name === "settings") loadPrinters();
+  if (name === "settings") openTerminal();
   else if (name === "printer") loadPrinterUi();
   else if (name === "presets") loadPresets();
   else if (name === "filaments") loadFilaments();
@@ -2094,7 +2040,6 @@ function applyProfileOptions(o) {
   $("#optBrim").value = brim ? "yes" : "no";
   $("#optAutoOrient").value = orient ? "yes" : "no";
   $("#optShrinkFit").value = shrink ? "yes" : "no";
-  $("#optHideProfiles").checked = hide;
   profileOptions = {supports, brim, hide_profiles: hide, auto_orient: orient, shrink_to_fit: shrink};
   applyProfileVisibility(hide);
 }
@@ -2109,15 +2054,11 @@ async function saveOption(key, value) {
   const j = await r.json().catch(() => ({}));
   if (seq !== saveSeq) return;
   if (!r.ok) {
-    const status = $("#optionsStatus");
-    if (status) status.textContent = "Options not saved: " + (j.detail || r.statusText);
     toast("Options not saved: " + (j.detail || r.statusText), 5000);
     applyProfileOptions(profileOptions);
     return;
   }
   applyProfileOptions(j.options || profileOptions);
-  const status = $("#optionsStatus");
-  if (status) status.textContent = key === "hide_profiles" ? "" : (PRESET_OPTIONS.has(key) ? "Process preset updated" : "Saved");
   toast("Options saved");
   /* supports/brim rewrite the derived preset and can leave it stale, so the card (and the
      stale warning) has to follow the saved value; the fit switches only change the next
@@ -3962,336 +3903,46 @@ function initPreview() {
   window.addEventListener("resize", () => { if (previewScene) schedulePreview(); });
 }
 
-/* ---------------- settings: printers ---------------- */
+/* ---------------- settings: Pi terminal ---------------- */
 let printers = [];
-let editingId = null;
-/* the id of the printer the form is editing in pairing-only mode, or null */
-let pairingOnly = null;
-const KEY_HINT_DEFAULT = "Sent to the printer as X-Api-Key and stored encrypted.";
-
 async function loadPrinters() {
-  try {
-    /* unfiltered on purpose: the printer chips name any paired preset, including a pairing
-       the currently selected machine would filter out */
-    await fetchPresets().catch(() => ({}));
-    const r = await fetch("/api/printers");
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    renderPrinters(data);
-  } catch (e) {
-    printers = [];
-    $("#printerList").innerHTML = "";
-    $("#printerEmpty").hidden = true;
-    const w = $("#printerWarning");
-    w.textContent = "Could not load printers: " + e.message;
-    w.hidden = false;
+  try { const r = await fetch("/api/printers"); const data = await r.json(); printers = data.printers || []; }
+  catch (_) { printers = []; }
+}
+let terminal, terminalFit, terminalSocket;
+function terminalResize() {
+  if (!terminal || $("#viewSettings").hidden) return;
+  terminalFit.fit();
+  if (terminalSocket?.readyState === WebSocket.OPEN)
+    terminalSocket.send(JSON.stringify({type:"resize", cols:terminal.cols, rows:terminal.rows}));
+}
+function connectTerminal() {
+  if (terminalSocket) { terminalSocket.onclose = null; terminalSocket.close(); }
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/terminal/ws`);
+  terminalSocket = socket;
+  socket.binaryType = "arraybuffer";
+  $("#terminalStatus").textContent = "Connecting";
+  socket.onopen = () => { $("#terminalStatus").textContent = "Connected"; terminalResize(); };
+  socket.onmessage = e => terminal.write(e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : String(e.data));
+  socket.onclose = () => { $("#terminalStatus").textContent = "Disconnected"; terminal.write("\r\nDisconnected. Press Reconnect to start a new session.\r\n"); };
+}
+function openTerminal() {
+  if (!terminal) {
+    terminal = new Terminal({cursorBlink:true, scrollback:5000, fontSize:13});
+    terminalFit = new FitAddon.FitAddon();
+    terminal.loadAddon(terminalFit);
+    terminal.open($("#piTerminal"));
+    terminal.textarea.setAttribute("aria-label", "Pi terminal input");
+    terminal.onData(data => { if (terminalSocket?.readyState === WebSocket.OPEN) terminalSocket.send(JSON.stringify({type:"input", data})); });
+    new ResizeObserver(terminalResize).observe(document.querySelector(".terminal-shell"));
+    $("#terminalCtrlC").addEventListener("click", () => { if (terminalSocket?.readyState === WebSocket.OPEN) terminalSocket.send(JSON.stringify({type:"input",data:"\u0003"})); terminal.focus(); });
+    $("#terminalClear").addEventListener("click", () => terminal.clear());
+    $("#terminalReconnect").addEventListener("click", () => { terminal.reset(); connectTerminal(); terminal.focus(); });
+    connectTerminal();
   }
+  requestAnimationFrame(() => { terminalResize(); terminal.focus(); });
 }
 
-function renderPrinters(data) {
-  printers = Array.isArray(data.printers) ? data.printers : [];
-  const warning = data.warning || "";
-  const w = $("#printerWarning");
-  w.textContent = warning;
-  w.hidden = !warning;
-  $("#printerEmpty").hidden = printers.length > 0;
-  $("#printerList").innerHTML = printers.map(p => {
-    const chips = [
-      p.selected ? `<span class="chip chip-sliced">active</span>` : "",
-      `<span class="chip">${p.source === "env" ? "environment" : "managed"}</span>`,
-    ].join("");
-    const use = p.selected ? "" : `
-      <button type="button" class="btn" data-act="use" data-ref="${esc(p.id)}">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>
-        Use
-      </button>`;
-    const edit = p.editable ? `
-      <button type="button" class="btn" data-act="edit" data-ref="${esc(p.id)}">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-        Edit
-      </button>` : "";
-    const remove = p.editable ? `
-      <button type="button" class="btn btn-danger" data-act="delete" data-ref="${esc(p.id)}" data-name="${esc(p.name)}">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m6 6 1 14h10l1-14"/></svg>
-        Delete
-      </button>` : "";
-    /* the env-seeded printer cannot be renamed or deleted, but its machine/process pairing
-       can still be chosen: without this action the two selects are unreachable on a
-       single-printer deployment, where that printer is the only row */
-    const pairingBtn = p.pairing_editable && !p.editable ? `
-      <button type="button" class="btn" data-act="pairing" data-ref="${esc(p.id)}">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h4"/><path d="M12 17h8"/><circle cx="10" cy="17" r="2"/></svg>
-        Profiles
-      </button>` : "";
-    const pairing = p.profiles || {};
-    const paired = ["machine", "process"]
-      .filter(slot => pairing[slot])
-      .map(slot => `${slot}: ${presetName(slot, pairing[slot])}`)
-      .join(" · ");
-    const pairedLine = paired ? `<p class="printer-pair">profile ${esc(paired)}</p>` : "";
-    /* the embedded UI address gets its own labelled line, so it can never be read as the
-       Moonraker address above it */
-    const uiLine = p.ui_url
-      ? `<p class="printer-pair">web UI <span class="mono">${esc(p.ui_url)}</span></p>`
-      : "";
-    return `<li class="printer${p.selected ? " is-active" : ""}">
-      <div class="printer-head">
-        <span class="printer-name">${esc(p.name)}</span>${chips}
-      </div>
-      <p class="printer-url mono" title="${esc(p.url)}">${esc(p.url)}</p>
-      ${uiLine}
-      <p class="printer-key mono" title="stored API key">${esc(p.api_key_masked || "—")}</p>
-      ${pairedLine}
-      <div class="printer-actions">
-        ${use}
-        <button type="button" class="btn" data-act="test" data-ref="${esc(p.id)}">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          Test
-        </button>
-        ${edit}${pairingBtn}${remove}
-      </div>
-    </li>`;
-  }).join("");
-}
-
-/* The printer form's two preset selects: a blank first option inherits the global profile,
-   and the process list is narrowed by the machine in the same form (issue 7). */
-function fillPaired(selId, kind, rows, currentRel) {
-  const options = [`<option value="">${esc(INHERIT_PRESET)}</option>`];
-  for (const row of rows || []) {
-    if (row.rel) options.push(`<option value="${esc(row.rel)}">${esc(row.name)}</option>`);
-  }
-  if (currentRel && !(rows || []).some(row => row.rel === currentRel)) {
-    /* a stored pairing the current machine filter hides stays selectable, so editing the
-       printer cannot silently drop it */
-    options.push(`<option value="${esc(currentRel)}">${esc(presetName(kind, currentRel))}</option>`);
-  }
-  const el = $(selId);
-  el.innerHTML = options.join("");
-  el.value = currentRel || "";
-}
-
-async function populatePairing(machineRel, pairing) {
-  const list = await fetchPresets(machineRel);
-  fillPaired("#pfMachine", "machine", list.machine, (pairing || {}).machine);
-  fillPaired("#pfProcess", "process", list.process, (pairing || {}).process);
-}
-
-async function editPrinter(id) {
-  const p = printers.find(x => x.id === id);
-  if (!p || !p.editable) return;
-  editingId = id;
-  pairingOnly = null;
-  $("#pfName").disabled = false;
-  $("#pfUrl").disabled = false;
-  $("#pfKey").disabled = false;
-  $("#pfUiUrl").disabled = false;
-  $("#btnRevealKey").disabled = false;
-  const pairing = p.profiles || {};
-  await populatePairing(pairing.machine || "", pairing).catch(() => {});
-  $("#pfName").value = p.name || "";
-  $("#pfUrl").value = p.url || "";
-  $("#pfUiUrl").value = p.ui_url || "";
-  $("#pfKey").value = "";
-  $("#pfKey").type = "password";
-  $("#btnRevealKey").setAttribute("aria-pressed", "false");
-  $("#btnRevealKey").textContent = "Show";
-  $("#pfKeyHint").textContent = `Leave empty to keep the current key (${p.api_key_masked || "stored"}).`;
-  $("#formTitle").textContent = "Edit printer";
-  $("#btnPrinterSave").textContent = "Save changes";
-  $("#btnPrinterCancel").hidden = false;
-  $("#formError").hidden = true;
-  $("#pfName").focus();
-}
-
-/* Open the printer form for the machine/process pairing alone: the env-seeded printer
-   accepts no name, URL or key, so those fields are shown but locked (submitPrinter sends
-   the two profile refs and nothing else) and the presets come from populatePairing. */
-async function editPairing(id) {
-  const p = printers.find(x => x.id === id);
-  if (!p || !p.pairing_editable) return;
-  pairingOnly = id;
-  editingId = null;
-  $("#pfName").disabled = true;
-  $("#pfUrl").disabled = true;
-  $("#pfKey").disabled = true;
-  $("#pfUiUrl").disabled = true;
-  $("#btnRevealKey").disabled = true;
-  const pairing = p.profiles || {};
-  await populatePairing(pairing.machine || "", pairing).catch(() => {});
-  $("#pfName").value = p.name || "";
-  $("#pfUrl").value = p.url || "";
-  $("#pfUiUrl").value = p.ui_url || "";
-  $("#pfKey").value = "";
-  $("#pfKey").type = "password";
-  $("#btnRevealKey").setAttribute("aria-pressed", "false");
-  $("#btnRevealKey").textContent = "Show";
-  $("#pfKeyHint").textContent = "The environment fixes this printer's name, URL, key and web UI address.";
-  $("#formTitle").textContent = `Profiles — ${p.name}`;
-  $("#btnPrinterSave").textContent = "Save profiles";
-  $("#btnPrinterCancel").hidden = false;
-  $("#formError").hidden = true;
-  $("#pfMachine").focus();
-}
-
-function resetPrinterForm() {
-  editingId = null;
-  pairingOnly = null;
-  $("#printerForm").reset();
-  $("#pfName").disabled = false;
-  $("#pfUrl").disabled = false;
-  $("#pfKey").disabled = false;
-  $("#pfUiUrl").disabled = false;
-  $("#btnRevealKey").disabled = false;
-  $("#pfKey").type = "password";
-  $("#btnRevealKey").setAttribute("aria-pressed", "false");
-  $("#btnRevealKey").textContent = "Show";
-  $("#pfKeyHint").textContent = KEY_HINT_DEFAULT;
-  $("#formTitle").textContent = "Add printer";
-  $("#btnPrinterSave").textContent = "Add printer";
-  $("#btnPrinterCancel").hidden = true;
-  $("#formError").hidden = true;
-  populatePairing("", null).catch(() => {});   // no machine yet: the process list is unfiltered
-}
-
-async function submitPrinter(ev) {
-  ev.preventDefault();
-  const btn = $("#btnPrinterSave"), err = $("#formError");
-  if (btn.disabled) return;
-  err.hidden = true;
-  if (pairingOnly) {
-    /* the env printer takes the pairing alone: no name, URL or key in this body */
-    btn.disabled = true;
-    btn.setAttribute("aria-busy", "true");
-    btn.textContent = "Saving…";
-    try {
-      const r = await fetch(`/api/printers/${pairingOnly}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({profiles: {machine: $("#pfMachine").value || null, process: $("#pfProcess").value || null}}),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.detail || r.statusText);
-      toast("Profiles updated");
-      resetPrinterForm();
-      await loadPrinters();
-      refreshPrinter();
-      /* the PATCH rewrote profile.json, so the dashboard card and #selMachine/#selProcess
-         have to follow it: leaving the old machine selected would let the next process
-         save post it back to /api/profile/select and silently undo this pairing */
-      await loadProfile().catch(() => {});
-    } catch (e) {
-      err.textContent = e.message;
-      err.hidden = false;
-      err.focus();
-      toast("Profiles not saved: " + e.message, 6000);
-    } finally {
-      btn.disabled = false;
-      btn.removeAttribute("aria-busy");
-      btn.textContent = pairingOnly ? "Save profiles" : "Add printer";
-    }
-    return;
-  }
-  const body = {
-    name: $("#pfName").value.trim(),
-    url: $("#pfUrl").value.trim(),
-    /* always sent, so clearing the box clears the stored address ("" = no embedded UI) */
-    ui_url: $("#pfUiUrl").value.trim(),
-    /* an empty select means "inherit the global profile", which the API spells null */
-    profiles: {machine: $("#pfMachine").value || null, process: $("#pfProcess").value || null},
-  };
-  const key = $("#pfKey").value.trim();
-  if (key) body.api_key = key;
-  const editing = Boolean(editingId);
-  btn.disabled = true;
-  btn.setAttribute("aria-busy", "true");
-  btn.textContent = editing ? "Saving…" : "Adding…";
-  try {
-    const r = await fetch(editing ? `/api/printers/${editingId}` : "/api/printers", {
-      method: editing ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    toast(editing ? "Printer updated" : "Printer added");
-    resetPrinterForm();
-    await loadPrinters();
-    refreshPrinter();
-    /* same as the pairing branch: an edit may have repointed the active printer's
-       pairing, and the dashboard has to show the pairing the server now holds */
-    await loadProfile().catch(() => {});
-  } catch (e) {
-    err.textContent = e.message;
-    err.hidden = false;
-    err.focus();
-    toast("Printer not saved: " + e.message, 6000);
-  } finally {
-    btn.disabled = false;
-    btn.removeAttribute("aria-busy");
-    btn.textContent = editingId ? "Save changes" : "Add printer";
-  }
-}
-
-async function deletePrinter(id, name) {
-  const ok = await ask(`Delete “${name}”?`, "The printer and its stored API key are removed. Jobs and files already on the printer are not touched.", "Delete printer");
-  if (!ok) return;
-  try {
-    const r = await fetch(`/api/printers/${id}`, { method: "DELETE" });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    toast("Deleted " + name);
-    if (editingId === id) resetPrinterForm();
-    await loadPrinters();
-    refreshPrinter();
-  } catch (e) { toast("Delete failed: " + e.message, 6000); }
-}
-
-async function selectPrinter(id) {
-  const p = printers.find(x => x.id === id);
-  try {
-    const r = await fetch(`/api/printers/${id}/select`, { method: "POST" });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    toast("active printer: " + (p ? p.name : id), 4000);
-    await loadPrinters();
-    refreshPrinter();
-    /* selecting a printer applies its stored preset pairing to profile.json */
-    await loadProfile().catch(() => {});
-  } catch (e) { toast("Not switched: " + e.message, 6000); }
-}
-
-async function testPrinter(id) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
-  toast("Testing connection…", 2000);
-  try {
-    const r = await fetch(`/api/printers/${id}/test`, { method: "POST", signal: ctrl.signal });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    if (data.ok) toast(`connected (${data.state}) in ${data.ms} ms`, 5000);
-    else toast(`offline: ${data.error || "no state"}`, 6000);
-  } catch (e) {
-    toast(e.name === "AbortError" ? "Test timed out after 8s" : "Test failed: " + e.message, 6000);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function toggleKeyReveal() {
-  const field = $("#pfKey"), btn = $("#btnRevealKey");
-  const show = field.type === "password";
-  field.type = show ? "text" : "password";
-  btn.setAttribute("aria-pressed", show ? "true" : "false");
-  btn.textContent = show ? "Hide" : "Show";
-}
-
-/* ---------------- wiring ---------------- */
 let booted = false;
 function boot() {
   if (booted) return;
@@ -4386,41 +4037,12 @@ initStlPreview();
       setCompatNote(true, `Active process was not listed for this machine — selected ${options.name}`);
     }
   });
-  /* the printer form's pairing follows the same rule: an unlisted process is replaced by
-     the first one this machine permits, or dropped back to "inherit" when it permits none */
-  $("#pfMachine").addEventListener("change", async ev => {
-    const machineRel = ev.target.value;
-    const current = $("#pfProcess").value;
-    try {
-      const list = await fetchPresets(machineRel);
-      const permitted = (list.process || []).filter(row => row.rel && processListedFor(list, row.rel, machineRel));
-      const keep = !current || permitted.some(row => row.rel === current);
-      fillPaired("#pfProcess", "process", list.process, keep ? current : (permitted.length ? permitted[0].rel : ""));
-    } catch (e) { toast("Presets not loaded: " + e.message, 5000); }
-  });
   $("#btnDeleteAll").addEventListener("click", deleteAllJobs);
-  $("#btnRevealKey").addEventListener("click", toggleKeyReveal);
-  $("#btnPrinterCancel").addEventListener("click", resetPrinterForm);
-  $("#printerForm").addEventListener("submit", submitPrinter);
 
   $("#jobs").addEventListener("click", onJobAction);
 
-  $("#printerList").addEventListener("click", ev => {
-    const btn = ev.target.closest("[data-act]");
-    if (!btn) return;
-    const { act, ref, name } = btn.dataset;
-    if (act === "use") selectPrinter(ref);
-    else if (act === "test") testPrinter(ref);
-    else if (act === "edit") editPrinter(ref);
-    else if (act === "pairing") editPairing(ref);
-    else if (act === "delete") deletePrinter(ref, name || ref);
-  });
-
-  $("#optHideProfiles").addEventListener("change", ev => saveOption("hide_profiles", !!ev.target.checked));
-
   route();
   loadProfile();
-  populatePairing("", null).catch(() => {});   // the form opens on "Inherit current profile"
   refresh();
   refreshPrinter();
   /* One poller for the page: nothing is fetched while Settings or Printer is open or the tab is

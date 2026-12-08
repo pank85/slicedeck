@@ -51,7 +51,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -1008,6 +1008,22 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="SliceDeck", lifespan=lifespan)
 app.mount("/vendor", StaticFiles(directory=APP_DIR / "vendor"), name="vendor")
+
+@app.websocket("/api/terminal/ws")
+async def terminal_socket(websocket: WebSocket) -> None:
+    from terminal import is_same_origin, serve_terminal
+    if not is_same_origin(websocket.headers.get("origin"), websocket.headers.get("host")):
+        await websocket.close(code=1008)
+        return
+    workspace = os.environ.get("PI_WORKSPACE") or "/data/workspace"
+    if not os.path.isdir(workspace) or not os.access(workspace, os.W_OK):
+        workspace = os.environ.get("DATA_DIR", "/data")
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env.setdefault("LANG", "C.UTF-8")
+    env["COLORTERM"] = "truecolor"
+    await serve_terminal(websocket, cwd=workspace, env=env)
+
 
 
 def reject_oversize(request: Request, limit: int, message: str) -> None:

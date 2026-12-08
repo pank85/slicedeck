@@ -10,7 +10,22 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from terminal import TerminalProcess, is_same_origin
+from terminal import DEFAULT_TERMINAL_COMMAND, TerminalProcess, is_same_origin
+
+
+def test_terminal_loads_bundled_litellm_provider():
+    import json
+
+    root = Path(__file__).resolve().parents[1]
+    package = json.loads((root / "pi-cli/package.json").read_text())
+    lock = json.loads((root / "pi-cli/package-lock.json").read_text())
+    version = package["dependencies"]["pi-provider-litellm"]
+    assert version == "4.10.0"
+    assert lock["packages"]["node_modules/pi-provider-litellm"]["version"] == version
+    assert DEFAULT_TERMINAL_COMMAND == (
+        "pi", "--no-session", "--extension",
+        "/opt/pi/node_modules/pi-provider-litellm/src/index.ts",
+    )
 
 
 def read_until(terminal, expected):

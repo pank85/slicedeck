@@ -2,6 +2,8 @@
 
 **Status:** implemented; this page also records the original implementation guide. The optional `/data/settings.env` and restart endpoint are not implemented. Container settings remain deployment-owned; update the host Compose environment or `.env` and run `docker compose up -d`.
 
+The image bundles `pi-provider-litellm` 4.10.0 and loads it in each terminal session without modifying persistent Pi settings. Use `/login litellm` to configure the proxy URL and credentials; the provider is not configured automatically.
+
 ## Goal
 
 Print-portal should have exactly one administrative surface: a Pi terminal in the

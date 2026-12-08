@@ -399,3 +399,10 @@ repository for the original implementation and documentation.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Pi terminal
+
+Settings opens an ephemeral Pi terminal for configuring printers and the portal. Use
+`/login` to authenticate a provider; Pi credentials and skills persist in the data
+volume. Anyone who can reach the portal can execute commands in the container: use a
+trusted network or an authenticating reverse proxy. See [Pi terminal](docs/pi-terminal.md).

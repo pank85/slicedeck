@@ -519,9 +519,29 @@ def test_index_page_has_no_external_dependencies(client):
 
 def test_settings_view_ids_are_present(client):
     text = client.get("/").text
-    for vid in ["viewSettings", "printerForm", "btnDeleteAll", "outputName", "printerList",
-                "pfMachine", "pfProcess"]:
+    for vid in ["viewSettings", "piTerminal", "btnDeleteAll", "outputName"]:
         assert f'id="{vid}"' in text
+    assert 'id="printerForm"' not in text
+    assert 'id="printerList"' not in text
+
+
+def test_terminal_websocket_rejects_cross_origin(client):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as error:
+        with client.websocket_connect("/api/terminal/ws", headers={"origin": "https://evil.example"}):
+            pass
+    assert error.value.code == 1008
+
+
+def test_terminal_websocket_routes_same_origin(client, monkeypatch):
+    import terminal
+    async def fake_terminal(websocket, **kwargs):
+        await websocket.accept()
+        await websocket.send_bytes(b"ready")
+        await websocket.close()
+    monkeypatch.setattr(terminal, "serve_terminal", fake_terminal)
+    with client.websocket_connect("/api/terminal/ws", headers={"origin": "http://testserver"}) as websocket:
+        assert websocket.receive_bytes() == b"ready"
 
 
 def test_index_page_never_references_main_client_state(client):

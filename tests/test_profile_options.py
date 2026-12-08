@@ -360,7 +360,7 @@ def test_run_slice_uses_single_generated_process_path(jobs_dir: Path, datadir: P
 def test_index_exposes_basic_option_controls(client):
     page = client.get("/").text
 
-    for needle in ('id="profileSelectors"', 'id="optionsTitle"', 'id="optSupports"',
-                   'id="optBrim"', 'id="optHideProfiles"', "/api/profile/options",
+    for needle in ('id="profileSelectors"', 'id="piTerminal"', 'id="optSupports"',
+                   'id="optBrim"', "/api/profile/options",
                    "applyProfileVisibility"):
         assert needle in page, needle

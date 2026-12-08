@@ -22,6 +22,11 @@ RUN set -eu; \
     chmod 0755 /opt/orca/bin/orca-slicer; \
     rm -f /tmp/OrcaSlicer.AppImage
 
+FROM node:22.23.4-bookworm@sha256:63538dfe497cc29dfafdda25ada09b46db68a3f4cc205abf1f5d6bf0913f3384 AS pi-cli
+WORKDIR /opt/pi
+COPY pi-cli/package.json pi-cli/package-lock.json ./
+RUN npm ci --omit=dev
+
 FROM ubuntu:24.04 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -33,14 +38,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ORCA_DATADIR=/data/orca-datadir \
     HOME=/data/home \
     SEED_VERSION=2.5.0-1 \
-    PATH=/opt/venv/bin:$PATH
+    PI_CODING_AGENT_DIR=/data/pi-agent \
+    PI_WORKSPACE=/data/workspace \
+    PATH=/opt/pi/node_modules/.bin:/opt/venv/bin:$PATH
 
 RUN set -eu; [ "$(dpkg --print-architecture)" = "amd64" ] || { echo "print-portal images are amd64 only (the OrcaSlicer AppImage is x86_64)"; exit 1; }
 
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      python3 python3-venv ca-certificates fontconfig fonts-dejavu-core \
+      python3 python3-venv ca-certificates curl fontconfig fonts-dejavu-core \
       libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcairo2 libcairo-gobject2 \
       libgdk-pixbuf-2.0-0 libgtk-3-0t64 libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 \
       libsoup-3.0-0 libsecret-1-0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
@@ -74,6 +81,8 @@ RUN set -eu; \
     useradd --uid 1000 --gid 1000 --home-dir /data/home --shell /usr/sbin/nologin app; \
     mkdir -p /data/jobs /data/home && chown -R 1000:1000 /data
 
+COPY --from=pi-cli /opt/pi/node_modules /opt/pi/node_modules
+COPY skills /opt/pi-skills
 COPY app /app
 COPY presets/datadir /opt/orca-datadir
 COPY presets/resources/profiles /opt/orca/resources/profiles

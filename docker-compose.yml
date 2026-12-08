@@ -14,6 +14,8 @@ services:
       # sliced output dir must be writable by uid 1000 (container user)
       - ./sliced:/sliced
     environment:
+      - PI_CODING_AGENT_DIR=${PI_CODING_AGENT_DIR:-/data/pi-agent}
+      - PI_WORKSPACE=${PI_WORKSPACE:-/data/workspace}
       - SLICED_DIR=${SLICED_DIR:-/sliced}
     mem_limit: 2g
     healthcheck:

@@ -1324,6 +1324,13 @@ input[type=checkbox]{
 <script src="/vendor/xterm/addon-fit.js"></script>
 <style>
 .terminal-toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:1rem 0}.terminal-toolbar .btn{min-height:44px;min-width:44px}.terminal-status{flex:1 1 100%;font-size:1rem}.terminal-shell{background:#151a20;border:1px solid #53616c;border-radius:8px;padding:8px;min-width:0;height: min(65vh, 640px);min-height:300px;overflow:hidden}.terminal-shell:focus-within{outline:2px solid #70bfff;outline-offset:3px}#piTerminal{height:100%;width:100%}.terminal-shell .xterm{height:100%}
+.terminal-keys{display:none}
+@media (max-width:700px){
+  #viewSettings{padding-bottom:calc(130px + env(safe-area-inset-bottom, 0px))}
+  .terminal-keys{position:fixed;z-index:100;left:0;right:0;bottom:var(--keyboard-offset, 0px);display:grid;grid-template-columns:repeat(4,minmax(44px,1fr));gap:6px;padding:8px max(8px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));background:#151f2c;border-top:1px solid #52677e;box-shadow:0 -4px 18px #0008}
+  .terminal-keys .btn{min-width:44px;min-height:44px;padding:0 10px;touch-action:manipulation}
+  .terminal-keys .btn[aria-pressed="true"]{background:#72c7ff;color:#081522;border-color:#72c7ff}
+}
 </style>
 </head>
 <body>
@@ -1637,6 +1644,15 @@ input[type=checkbox]{
       <button type="button" class="btn" id="terminalReconnect">Reconnect</button>
     </div>
     <div class="terminal-shell"><div id="piTerminal" role="region" aria-label="Pi terminal"></div></div>
+    <div class="terminal-keys" role="toolbar" aria-label="Terminal special keys">
+      <button type="button" class="btn" data-terminal-key="escape">Esc</button>
+      <button type="button" class="btn" data-terminal-key="tab">Tab</button>
+      <button type="button" class="btn" data-terminal-key="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" class="btn" data-terminal-key="up" aria-label="Up arrow">↑</button>
+      <button type="button" class="btn" data-terminal-key="down" aria-label="Down arrow">↓</button>
+      <button type="button" class="btn" data-terminal-key="left" aria-label="Left arrow">←</button>
+      <button type="button" class="btn" data-terminal-key="right" aria-label="Right arrow">→</button>
+    </div>
   </section>
 </main>
 
@@ -3910,6 +3926,28 @@ async function loadPrinters() {
   catch (_) { printers = []; }
 }
 let terminal, terminalFit, terminalSocket;
+let terminalCtrl = false;
+function setTerminalCtrl(active) {
+  terminalCtrl = active;
+  document.querySelector('[data-terminal-key="ctrl"]').setAttribute("aria-pressed", String(active));
+}
+function sendTerminalInput(data) {
+  if (terminalSocket?.readyState === WebSocket.OPEN)
+    terminalSocket.send(JSON.stringify({type:"input", data}));
+}
+function terminalKeyboardPosition() {
+  const viewport = window.visualViewport;
+  const offset = viewport ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+  document.querySelector(".terminal-keys").style.setProperty("--keyboard-offset", `${offset}px`);
+}
+function terminalSpecialKey(key) {
+  if (key === "ctrl") { setTerminalCtrl(!terminalCtrl); return; }
+  setTerminalCtrl(false);
+  const arrows = {up:"A", down:"B", right:"C", left:"D"};
+  const data = key === "escape" ? "\x1b" : key === "tab" ? "\t" :
+    arrows[key] ? `\x1b${terminal.modes.applicationCursorKeysMode ? "O" : "["}${arrows[key]}` : "";
+  if (data) sendTerminalInput(data);
+}
 function terminalResize() {
   if (!terminal || $("#viewSettings").hidden) return;
   terminalFit.fit();
@@ -3924,7 +3962,7 @@ function connectTerminal() {
   $("#terminalStatus").textContent = "Connecting";
   socket.onopen = () => { $("#terminalStatus").textContent = "Connected"; terminalResize(); };
   socket.onmessage = e => terminal.write(e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : String(e.data));
-  socket.onclose = () => { $("#terminalStatus").textContent = "Disconnected"; terminal.write("\r\nDisconnected. Press Reconnect to start a new session.\r\n"); };
+  socket.onclose = () => { setTerminalCtrl(false); $("#terminalStatus").textContent = "Disconnected"; terminal.write("\r\nDisconnected. Press Reconnect to start a new session.\r\n"); };
 }
 function openTerminal() {
   if (!terminal) {
@@ -3933,7 +3971,27 @@ function openTerminal() {
     terminal.loadAddon(terminalFit);
     terminal.open($("#piTerminal"));
     terminal.textarea.setAttribute("aria-label", "Pi terminal input");
-    terminal.onData(data => { if (terminalSocket?.readyState === WebSocket.OPEN) terminalSocket.send(JSON.stringify({type:"input", data})); });
+    terminal.onData(data => {
+      if (terminalCtrl) {
+        setTerminalCtrl(false);
+        const code = data.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) data = String.fromCharCode(code & 31) + data.slice(1);
+        else if (data[0] === "?") data = "\x7f" + data.slice(1);
+      }
+      sendTerminalInput(data);
+    });
+    const keys = document.querySelector(".terminal-keys");
+    keys.addEventListener("pointerdown", event => { if (event.target.closest("button")) event.preventDefault(); });
+    keys.addEventListener("click", event => {
+      const button = event.target.closest("[data-terminal-key]");
+      if (!button) return;
+      terminalSpecialKey(button.dataset.terminalKey);
+      terminal.focus();
+    });
+    window.visualViewport?.addEventListener("resize", terminalKeyboardPosition);
+    window.visualViewport?.addEventListener("scroll", terminalKeyboardPosition);
+    window.addEventListener("resize", terminalKeyboardPosition);
+    terminalKeyboardPosition();
     new ResizeObserver(terminalResize).observe(document.querySelector(".terminal-shell"));
     $("#terminalCtrlC").addEventListener("click", () => { if (terminalSocket?.readyState === WebSocket.OPEN) terminalSocket.send(JSON.stringify({type:"input",data:"\u0003"})); terminal.focus(); });
     $("#terminalClear").addEventListener("click", () => terminal.clear());

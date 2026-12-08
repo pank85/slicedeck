@@ -1,1 +1,1 @@
-{"private":true,"dependencies":{"@earendil-works/pi-coding-agent":"1.8.0"}}
+{"private":true,"dependencies":{"@earendil-works/pi-coding-agent":"1.8.0","pi-provider-litellm":"4.10.0"}}

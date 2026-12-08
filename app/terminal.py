@@ -24,6 +24,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 DEFAULT_TERMINAL_COMMAND: tuple[str, ...] = (
     "pi",
     "--no-session",
+    "--extension",
+    "/opt/pi/node_modules/pi-provider-litellm/src/index.ts",
 )
 MAX_TERMINAL_COLS = 500
 MAX_TERMINAL_ROWS = 200

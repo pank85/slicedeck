@@ -22,8 +22,8 @@ def test_terminal_loads_bundled_litellm_provider():
     package = json.loads((root / "pi-cli/package.json").read_text())
     lock = json.loads((root / "pi-cli/package-lock.json").read_text())
     version = package["dependencies"]["pi-provider-litellm"]
-    assert version == "4.10.0"
-    assert lock["packages"]["node_modules/pi-provider-litellm"]["version"] == version
+    assert version == "^5.0.0"
+    assert lock["packages"]["node_modules/pi-provider-litellm"]["version"] == "5.0.0"
     assert DEFAULT_TERMINAL_COMMAND == (
         "pi", "--no-session", "--extension",
         "/opt/pi/node_modules/pi-provider-litellm/src/index.ts",

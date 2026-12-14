@@ -1323,7 +1323,7 @@ input[type=checkbox]{
 <script src="/vendor/xterm/xterm.js"></script>
 <script src="/vendor/xterm/addon-fit.js"></script>
 <style>
-.terminal-toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:1rem 0}.terminal-toolbar .btn{min-height:44px;min-width:44px}.terminal-status{flex:1 1 100%;font-size:1rem}.terminal-shell{background:#151a20;border:1px solid #53616c;border-radius:8px;padding:0;min-width:0;height: min(65vh, 640px);min-height:300px;overflow:hidden}.terminal-shell:focus-within,.terminal-shell.drop-active{outline:2px solid #70bfff;outline-offset:3px}.terminal-host{height:100%;width:100%;padding:0;overflow:hidden}.terminal-host .xterm{height:100%;padding:0}
+.terminal-toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:1rem 0}.terminal-toolbar .btn{min-height:44px;min-width:44px}.terminal-status{flex:1 1 100%;font-size:1rem}.terminal-shell{background:#151a20;border:1px solid #53616c;border-radius:8px;padding:0;min-width:0;height: min(65vh, 640px);min-height:300px;overflow:hidden}.terminal-shell:focus-within,.terminal-shell.drop-active{outline:2px solid #70bfff;outline-offset:3px}.terminal-host{height:100%;width:100%;padding:0;overflow:hidden}.terminal-host .xterm{height:100%;padding:0}.terminal-quick-keys{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.5rem}.terminal-quick-keys .btn{padding:.3rem .55rem}
 </style>
 </head>
 <body>
@@ -1639,6 +1639,15 @@ input[type=checkbox]{
       <button type="button" class="btn" id="terminalReconnect">Reconnect</button>
     </div>
     <div class="terminal-shell"><div class="terminal-host" id="piTerminal" role="region" aria-label="Pi terminal input"></div></div>
+    <div class="terminal-quick-keys" role="group" aria-label="Terminal quick keys">
+      <button type="button" class="btn" data-terminal-key="enter">Enter</button>
+      <button type="button" class="btn" data-terminal-key="escape">Esc</button>
+      <button type="button" class="btn" data-terminal-key="interrupt">Ctrl+C</button>
+      <button type="button" class="btn" data-terminal-key="tab">Tab</button>
+      <button type="button" class="btn" data-terminal-key="up">Up</button>
+      <button type="button" class="btn" data-terminal-key="down">Down</button>
+      <button type="button" class="btn" data-terminal-key="yes">y + Enter</button>
+    </div>
   </section>
 </main>
 
@@ -4006,6 +4015,11 @@ function openTerminal() {
     window.addEventListener("resize", scheduleTerminalResize);
     document.fonts?.ready.then(scheduleTerminalResize);
     $("#terminalCtrlC").addEventListener("click", () => { terminalSend("\u0003"); terminal.focus(); });
+    const quickKeys = {enter:"\r", escape:"\x1b", interrupt:"\x03", tab:"\t", up:"\x1b[A", down:"\x1b[B", yes:"y\r"};
+    document.querySelectorAll("[data-terminal-key]").forEach(button => button.addEventListener("click", () => {
+      terminalSend(quickKeys[button.dataset.terminalKey]);
+      terminal.focus();
+    }));
     $("#terminalClear").addEventListener("click", () => terminal.clear());
     $("#terminalReconnect").addEventListener("click", () => { terminalReconnectAttempt = 0; connectTerminal(); terminal.focus(); });
     terminalResize(); connectTerminal();

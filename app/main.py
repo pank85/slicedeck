@@ -32,6 +32,8 @@ Endpoints
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import functools
 import json
@@ -1008,6 +1010,37 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="SliceDeck", lifespan=lifespan)
 app.mount("/vendor", StaticFiles(directory=APP_DIR / "vendor"), name="vendor")
+
+@app.post("/api/terminal/put")
+async def terminal_put(request: Request) -> dict:
+    from terminal import is_same_origin
+
+    if not is_same_origin(request.headers.get("origin"), request.headers.get("host")):
+        raise HTTPException(403, "Invalid origin")
+    limit = 10 * 1024 * 1024
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 4 * ((limit + 2) // 3) + 4096:
+            raise HTTPException(413, "File too large")
+    try:
+        payload = json.loads(body)
+        filename = Path(payload["filename"].replace("\\", "/")).name
+        encoded = payload["data_base64"]
+        if not filename or filename in (".", "..") or "\x00" in filename:
+            raise ValueError("Invalid filename")
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError, KeyError, AttributeError, binascii.Error):
+        raise HTTPException(400, "Invalid attachment") from None
+    if len(data) > limit:
+        raise HTTPException(413, "File too large")
+    directory = Path(tempfile.mkdtemp(prefix="terminal-put-"))
+    path = directory / filename
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+    return {"path": str(path), "filename": filename, "size": len(data)}
+
 
 @app.websocket("/api/terminal/ws")
 async def terminal_socket(websocket: WebSocket) -> None:

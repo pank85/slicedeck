@@ -102,6 +102,11 @@ class TerminalProcess:
             termios.TIOCSWINSZ,
             struct.pack("HHHH", rows, cols, 0, 0),
         )
+        if self.process.returncode is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGWINCH)
+            except ProcessLookupError:
+                pass
 
     def close(self) -> None:
         # The group may outlive its leader, so signal it even if Pi already exited.

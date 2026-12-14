@@ -58,7 +58,7 @@ def test_profile_edit_controls_live_in_the_printer_card(page):
     printer = page.index('id="printerCardTitle"')
     upload = page.index('id="uploadTitle"')
     profile = page.index('id="profCardTitle"')
-    settings = page.index('id="viewSettings"')
+    settings = page.index('id="viewTerminal"')
 
     order = [
         'id="printerInfo"',
@@ -439,7 +439,7 @@ def test_dashboard_source_order_and_desktop_grid(page):
     Desktop is the same DOM split by named grid areas, so the tab order, the skip-link target
     (#main) and the screen-reader order stay correct without any `order:` reshuffle.
     """
-    view = slice_between(page, 'id="viewDashboard"', 'id="viewSettings"')
+    view = slice_between(page, 'id="viewDashboard"', 'id="viewTerminal"')
     printer = view.index('id="printerCardTitle"')
     upload = view.index('id="uploadTitle"')
     profile = view.index('id="profCardTitle"')
@@ -676,12 +676,12 @@ def test_print_progress_bar_stays_determinate_and_separate(page):
 def test_header_nav_keeps_the_three_hash_destinations(page):
     # drop the <nav> opening tag (it carries its own nav* id) so only the link ids are collected
     nav = slice_between(page, 'id="navSections"', "</nav>").split(">", 1)[1]
-    assert re.findall(r'id="(nav[\w-]+)"', nav) == ["navDash", "navPrinter", "navPresets", "navFilaments", "navSettings"]
+    assert re.findall(r'id="(nav[\w-]+)"', nav) == ["navDash", "navPrinter", "navPresets", "navFilaments", "navTerminal"]
     assert 'id="navDash" href="#/"' in nav
     assert 'id="navPrinter" href="#/printer"' in nav
     assert 'id="navPresets" href="#/presets"' in nav
     assert 'id="navFilaments" href="#/filaments"' in nav
-    assert 'id="navSettings" href="#/settings"' in nav
+    assert 'id="navTerminal" href="#/terminal"' in nav
     assert nav.count("<a ") == 5
     # one markup/class contract for all tabs
     assert nav.count('class="tab"') == 5
@@ -747,8 +747,20 @@ def test_the_printer_view_is_its_own_panel_between_the_other_two(page):
     assert re.search(r'<section class="view" id="viewPrinter"[^>]*aria-labelledby="printerViewTitle"[^>]*hidden',
                      page)
     assert 'id="printerViewTitle" tabindex="-1"' in page
-    # DOM order is the tab order: dashboard → printer → settings
-    assert page.index('id="viewDashboard"') < page.index('id="viewPrinter"') < page.index('id="viewSettings"')
+    # DOM order is the tab order: dashboard → printer → terminal
+    assert page.index('id="viewDashboard"') < page.index('id="viewPrinter"') < page.index('id="viewTerminal"')
+
+
+def test_terminal_route_and_legacy_settings_redirect(page):
+    body = function_body(page, "route")
+    assert 'if (raw === "terminal" || raw === "viewterminal") return setView("terminal");' in body
+    assert 'if (raw === "settings" || raw === "viewsettings")' in body
+    assert 'history.replaceState(null, "", "#/terminal");' in body
+    assert 'return setView("terminal");' in body
+    assert '<h1 id="terminalTitle" tabindex="-1">AI Terminal</h1>' in page
+    assert 'id="viewTerminal" aria-labelledby="terminalTitle"' in page
+    assert 'if (name === "terminal") openTerminal();' in function_body(page, "setView")
+    assert '$("#viewTerminal").hidden' in page
 
 
 def test_printer_is_a_cold_loadable_route(page):
@@ -764,8 +776,8 @@ def test_printer_is_a_cold_loadable_route(page):
 
 def test_the_printer_tab_shares_the_active_state_contract(page):
     script = script_block(page)
-    assert 'const VIEWS = { dashboard: DASH, settings: SETT, printer: PRIN, presets: PRES, filaments: FILS };' in script
-    assert 'const VIEW_TABS = { dashboard: "#navDash", settings: "#navSettings", printer: "#navPrinter",' in script
+    assert 'const VIEWS = { dashboard: DASH, terminal: TERM, printer: PRIN, presets: PRES, filaments: FILS };' in script
+    assert 'const VIEW_TABS = { dashboard: "#navDash", terminal: "#navTerminal", printer: "#navPrinter",' in script
     assert 'presets: "#navPresets", filaments: "#navFilaments" };' in script
     body = function_body(page, "setView")
     assert "panel().hidden = view !== name" in body
@@ -2312,11 +2324,11 @@ assert.deepEqual(calls, [
     subprocess.run([node, "-e", js], check=True, capture_output=True, text=True)
 
 
-def test_settings_contains_terminal_not_admin_forms(page):
-    settings = slice_between(page, 'id="viewSettings"', "</section>")
-    assert 'id="piTerminal"' in settings
-    assert 'id="printerForm"' not in settings
-    assert 'id="printerList"' not in settings
-    assert 'id="optHideProfiles"' not in settings
+def test_terminal_contains_terminal_not_admin_forms(page):
+    terminal = slice_between(page, 'id="viewTerminal"', "</section>")
+    assert 'id="piTerminal"' in terminal
+    assert 'id="printerForm"' not in terminal
+    assert 'id="printerList"' not in terminal
+    assert 'id="optHideProfiles"' not in terminal
     for asset in ("xterm.js", "addon-fit.js", "/api/terminal/ws"):
         assert asset in page

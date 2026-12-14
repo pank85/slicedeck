@@ -519,7 +519,7 @@ def test_index_page_has_no_external_dependencies(client):
 
 def test_settings_view_ids_are_present(client):
     text = client.get("/").text
-    for vid in ["viewSettings", "piTerminal", "btnDeleteAll", "outputName"]:
+    for vid in ["viewTerminal", "piTerminal", "btnDeleteAll", "outputName"]:
         assert f'id="{vid}"' in text
     assert 'id="printerForm"' not in text
     assert 'id="printerList"' not in text

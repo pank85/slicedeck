@@ -1354,7 +1354,7 @@ input[type=checkbox]{
         <a class="tab" id="navPrinter" href="#/printer">Printer</a>
         <a class="tab" id="navPresets" href="#/presets">Presets</a>
         <a class="tab" id="navFilaments" href="#/filaments">Filaments</a>
-        <a class="tab" id="navSettings" href="#/settings">Settings</a>
+        <a class="tab" id="navTerminal" href="#/terminal">AI Terminal</a>
       </nav>
     </div>
   </div>
@@ -1636,8 +1636,8 @@ input[type=checkbox]{
   </section>
 
   <!-- ================= settings ================= -->
-  <section class="view" id="viewSettings" aria-labelledby="settingsTitle" hidden>
-    <h1 id="settingsTitle" tabindex="-1">Settings</h1>
+  <section class="view" id="viewTerminal" aria-labelledby="terminalTitle" hidden>
+    <h1 id="terminalTitle" tabindex="-1">AI Terminal</h1>
     <p class="view-sub">Configure printers and settings by talking to Pi.</p>
     <p class="secret-note">This terminal can execute commands inside the container. Keep the portal on a trusted network.</p>
     <div class="terminal-toolbar">
@@ -1789,12 +1789,12 @@ function isSlicing(status) { return status === "queued" || status === "slicing";
 
 /* ---------------- routing ---------------- */
 let currentView = null;
-const DASH = () => $("#viewDashboard"), SETT = () => $("#viewSettings"), PRIN = () => $("#viewPrinter"),
+const DASH = () => $("#viewDashboard"), TERM = () => $("#viewTerminal"), PRIN = () => $("#viewPrinter"),
       PRES = () => $("#viewPresets"), FILS = () => $("#viewFilaments");
 /* One table per direction, so a view added here cannot be half-wired: the panels are the
    sections, the tabs are the header destinations that own the aria-current state. */
-const VIEWS = { dashboard: DASH, settings: SETT, printer: PRIN, presets: PRES, filaments: FILS };
-const VIEW_TABS = { dashboard: "#navDash", settings: "#navSettings", printer: "#navPrinter",
+const VIEWS = { dashboard: DASH, terminal: TERM, printer: PRIN, presets: PRES, filaments: FILS };
+const VIEW_TABS = { dashboard: "#navDash", terminal: "#navTerminal", printer: "#navPrinter",
                     presets: "#navPresets", filaments: "#navFilaments" };
 
 function setView(name) {
@@ -1811,7 +1811,7 @@ function setView(name) {
     const head = VIEWS[name]().querySelector("h1");
     if (head) head.focus();
   }
-  if (name === "settings") openTerminal();
+  if (name === "terminal") openTerminal();
   else if (name === "printer") loadPrinterUi();
   else if (name === "presets") loadPresets();
   else if (name === "filaments") loadFilaments();
@@ -1820,7 +1820,11 @@ function setView(name) {
 
 function route() {
   const raw = location.hash.replace(/^#/, "").replace(/^\/+/, "").replace(/\/+$/, "").toLowerCase();
-  if (raw === "settings" || raw === "viewsettings") return setView("settings");
+  if (raw === "settings" || raw === "viewsettings") {
+    history.replaceState(null, "", "#/terminal");
+    return setView("terminal");
+  }
+  if (raw === "terminal" || raw === "viewterminal") return setView("terminal");
   if (raw === "printer") return setView("printer");
   if (raw === "presets") return setView("presets");
   if (raw === "filaments") return setView("filaments");
@@ -1830,7 +1834,7 @@ function route() {
 }
 
 /* The poller runs only while the dashboard is the active view and the tab is visible:
-   Settings and Printer each fetch what they need themselves. */
+   Terminal and Printer each fetch what they need themselves. */
 function pollPaused() { return currentView !== "dashboard" || document.hidden; }
 
 /* ---------------- mobile nav disclosure ---------------- */
@@ -4330,7 +4334,7 @@ async function loadPrinters() {
 let terminal, terminalFit, terminalSocket, terminalResizeTimer, terminalReconnectTimer;
 let terminalLastCols = 0, terminalLastRows = 0, terminalReconnectAttempt = 0;
 function terminalResize(force = false) {
-  if (!terminal || $("#viewSettings").hidden) return;
+  if (!terminal || $("#viewTerminal").hidden) return;
   terminalFit.fit();
   if (terminalSocket?.readyState === WebSocket.OPEN && (force || terminal.cols !== terminalLastCols || terminal.rows !== terminalLastRows)) {
     terminalSocket.send(JSON.stringify({type:"resize", cols:terminal.cols, rows:terminal.rows}));

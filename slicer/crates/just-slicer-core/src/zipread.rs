@@ -26,7 +26,15 @@ pub fn list_names(data: &[u8]) -> Result<Vec<String>> {
 }
 
 /// (name, method, compressed size, uncompressed size, data offset)
+/// Reads the ZIP Central Directory first (handles bit-3 streaming zips written by
+/// Bambu / Orca / MakerWorld where local headers have csize=0), falling back to
+/// walking local `PK\x03\x04` headers for minimal zips without an EOCD record.
 fn list_entries(data: &[u8]) -> Result<Vec<(String, u16, usize, usize, usize)>> {
+    if let Some(entries) = list_entries_central_dir(data) {
+        if !entries.is_empty() {
+            return Ok(entries);
+        }
+    }
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 30 <= data.len() {
@@ -42,7 +50,6 @@ fn list_entries(data: &[u8]) -> Result<Vec<(String, u16, usize, usize, usize)>> 
         let off = i + 30 + nlen + elen;
         out.push((name, method, csize, usize_, off));
         i = off + csize;
-        // skip data descriptor if present (bit 3) — handled by scanning for next header
         if i + 4 <= data.len() && &data[i..i + 4] == b"PK\x07\x08" {
             i += 16;
         }
@@ -51,6 +58,84 @@ fn list_entries(data: &[u8]) -> Result<Vec<(String, u16, usize, usize, usize)>> 
         return Err(SlicerError::Parse("not a zip archive".into()));
     }
     Ok(out)
+}
+
+fn list_entries_central_dir(data: &[u8]) -> Option<Vec<(String, u16, usize, usize, usize)>> {
+    if data.len() < 22 {
+        return None;
+    }
+    // Search backwards for End of Central Directory (PK\x05\x06) within max comment range.
+    let min_pos = data.len().saturating_sub(22 + 65535);
+    let mut eocd = None;
+    let mut p = data.len() - 22;
+    loop {
+        if &data[p..p + 4] == b"PK\x05\x06" {
+            eocd = Some(p);
+            break;
+        }
+        if p == min_pos {
+            break;
+        }
+        p -= 1;
+    }
+    let eocd = eocd?;
+    let total = u16::from_le_bytes([data[eocd + 10], data[eocd + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        data[eocd + 12],
+        data[eocd + 13],
+        data[eocd + 14],
+        data[eocd + 15],
+    ]) as usize;
+    let cd_off = u32::from_le_bytes([
+        data[eocd + 16],
+        data[eocd + 17],
+        data[eocd + 18],
+        data[eocd + 19],
+    ]) as usize;
+    let cd_end = cd_off.checked_add(cd_size)?;
+    if cd_end > data.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    let mut i = cd_off;
+    while i + 46 <= cd_end && &data[i..i + 4] == b"PK\x01\x02" {
+        let method = u16::from_le_bytes([data[i + 10], data[i + 11]]);
+        let csize = u32::from_le_bytes([
+            data[i + 20],
+            data[i + 21],
+            data[i + 22],
+            data[i + 23],
+        ]) as usize;
+        let usize_ = u32::from_le_bytes([
+            data[i + 24],
+            data[i + 25],
+            data[i + 26],
+            data[i + 27],
+        ]) as usize;
+        let nlen = u16::from_le_bytes([data[i + 28], data[i + 29]]) as usize;
+        let elen = u16::from_le_bytes([data[i + 30], data[i + 31]]) as usize;
+        let clen = u16::from_le_bytes([data[i + 32], data[i + 33]]) as usize;
+        let lho = u32::from_le_bytes([
+            data[i + 42],
+            data[i + 43],
+            data[i + 44],
+            data[i + 45],
+        ]) as usize;
+        let name_end = i + 46 + nlen;
+        if name_end > cd_end || lho + 30 > data.len() || &data[lho..lho + 4] != b"PK\x03\x04" {
+            return None;
+        }
+        let name = String::from_utf8_lossy(&data[i + 46..name_end]).to_string();
+        let l_nlen = u16::from_le_bytes([data[lho + 26], data[lho + 27]]) as usize;
+        let l_elen = u16::from_le_bytes([data[lho + 28], data[lho + 29]]) as usize;
+        let data_off = lho + 30 + l_nlen + l_elen;
+        if data_off.checked_add(csize).map_or(true, |end| end > data.len()) {
+            return None;
+        }
+        out.push((name, method, csize, usize_, data_off));
+        i = name_end + elen + clen;
+    }
+    Some(out)
 }
 
 // ---- DEFLATE (RFC 1951) ----

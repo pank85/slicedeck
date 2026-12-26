@@ -6,6 +6,37 @@ use crate::toolpath::{Path, Role, ToolLayer};
 use std::f64::consts::PI;
 
 const RETRACT_MIN_TRAVEL_MM: f64 = 2.0;
+const ZHOP_ALWAYS_TRAVEL_MM: f64 = 8.0;
+
+fn effective_z_hop_height(layer_thickness: f64, profile: &Profile) -> f64 {
+    if profile.z_hop_height > 0.0 {
+        return profile.z_hop_height;
+    }
+    let upper = (profile.nozzle_diameter * 1.5).max(0.4);
+    (layer_thickness * 2.0).clamp(0.4, upper)
+}
+
+fn is_risky_role(role: &Role) -> bool {
+    matches!(
+        role,
+        Role::Support | Role::SupportInterface | Role::TopShell | Role::Infill | Role::Bridge
+    )
+}
+
+fn should_z_hop(travel_dist: f64, prev_role: Option<&Role>, next_role: &Role) -> bool {
+    travel_dist >= ZHOP_ALWAYS_TRAVEL_MM
+        || is_risky_role(next_role)
+        || prev_role.map_or(false, is_risky_role)
+}
+
+fn clamped_hop_z(base_z: f64, hop: f64, max_height: f64) -> f64 {
+    let target = base_z + hop;
+    if max_height > 0.0 && max_height.is_finite() {
+        target.min(max_height)
+    } else {
+        target
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcodeStats {
@@ -251,7 +282,8 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
             }
             retracted = true;
             if profile.z_hop {
-                let target_z = layer.z + profile.z_hop_height;
+                let hop = effective_z_hop_height(layer.thickness, profile);
+                let target_z = clamped_hop_z(layer.z, hop, profile.max_height);
                 if current_z.map_or(true, |z| (z - target_z).abs() > 1e-9) {
                     body.push_str(&format!("G0 Z{:.3} F{:.0}\n", target_z, travel_feed));
                     if let Some(z) = current_z {
@@ -327,15 +359,18 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     print_time_secs += profile.retraction_length / profile.retraction_speed;
                 }
                 retracted = true;
-                if profile.z_hop {
+                if profile.z_hop && should_z_hop(travel_dist, last_role.as_ref(), &path.role) {
                     let cur_z = current_z.unwrap_or(layer.z);
-                    let target_z = cur_z + profile.z_hop_height;
-                    body.push_str(&format!("G0 Z{:.3} F{:.0}\n", target_z, travel_feed));
-                    if profile.speed_travel > 0.0 {
-                        print_time_secs += (target_z - cur_z).abs() / profile.speed_travel;
+                    let hop = effective_z_hop_height(layer.thickness, profile);
+                    let target_z = clamped_hop_z(cur_z, hop, profile.max_height);
+                    if (target_z - cur_z).abs() > 1e-9 {
+                        body.push_str(&format!("G0 Z{:.3} F{:.0}\n", target_z, travel_feed));
+                        if profile.speed_travel > 0.0 {
+                            print_time_secs += (target_z - cur_z).abs() / profile.speed_travel;
+                        }
+                        current_z = Some(target_z);
+                        hop_pending = true;
                     }
-                    current_z = Some(target_z);
-                    hop_pending = true;
                 }
             }
             body.push_str(&format!(
@@ -790,6 +825,51 @@ mod tests {
             .expect("missing EXCLUDE_OBJECT_DEFINE");
         let start_pos = gcode.find("PRINT_START").expect("missing PRINT_START");
         assert!(def_pos < start_pos, "EXCLUDE_OBJECT_DEFINE must precede PRINT_START");
+    }
+
+    #[test]
+    fn i_clever_zhop_auto_height_and_smart_skip() {
+        let mut p = base_profile();
+        p.retraction_length = 0.8;
+        p.retraction_speed = 40.0;
+        p.deretraction_speed = 30.0;
+        // Auto Z-hop: default on, height=0 -> derived from layer thickness (0.2 -> 0.4).
+        p.z_hop = true;
+        p.z_hop_height = 0.0;
+        p.max_height = 10.0;
+
+        // 1) Short 4mm OuterWall -> OuterWall: retract, NO Z-hop.
+        let w1 = make_path(Role::OuterWall, &[(0.0, 0.0), (5.0, 0.0)], false, 0.42, 40.0);
+        let w2 = make_path(Role::OuterWall, &[(9.0, 0.0), (14.0, 0.0)], false, 0.42, 40.0);
+        let (gcode_wall, _) = write_gcode(&[make_layer(0, 0.2, 0.2, vec![w1, w2])], &p);
+        assert!(
+            !gcode_wall.contains("G0 Z0.600"),
+            "short wall-to-wall travel should skip Z-hop: {}",
+            gcode_wall
+        );
+
+        // 2) Short 4mm OuterWall -> Support: retract WITH auto 0.4mm Z-hop (Z0.2 -> Z0.6).
+        let s2 = make_path(Role::Support, &[(9.0, 0.0), (14.0, 0.0)], false, 0.42, 40.0);
+        let (gcode_sup, _) = write_gcode(&[make_layer(0, 0.2, 0.2, vec![
+            make_path(Role::OuterWall, &[(0.0, 0.0), (5.0, 0.0)], false, 0.42, 40.0),
+            s2,
+        ])], &p);
+        assert!(
+            gcode_sup.contains("G0 Z0.600"),
+            "wall-to-support travel should auto Z-hop to 0.600: {}",
+            gcode_sup
+        );
+
+        // 3) Clamps hop to max_height.
+        let (gcode_top, _) = write_gcode(&[make_layer(0, 9.8, 0.2, vec![
+            make_path(Role::OuterWall, &[(0.0, 0.0), (5.0, 0.0)], false, 0.42, 40.0),
+            make_path(Role::Support, &[(9.0, 0.0), (14.0, 0.0)], false, 0.42, 40.0),
+        ])], &p);
+        assert!(
+            gcode_top.contains("G0 Z10.000") && !gcode_top.contains("G0 Z10.200"),
+            "Z-hop must clamp to max_height: {}",
+            gcode_top
+        );
     }
 }
 

@@ -200,8 +200,8 @@ impl Default for Profile {
             retraction_length: 0.8,
             retraction_speed: 40.0,
             deretraction_speed: 30.0,
-            z_hop: false,
-            z_hop_height: 0.4,
+            z_hop: true,
+            z_hop_height: 0.0, // 0 = auto clever Z-hop scaled from layer height & nozzle
             retract_on_layer_change: false,
             min_layer_time: 8.0,
             min_print_speed: 10.0,

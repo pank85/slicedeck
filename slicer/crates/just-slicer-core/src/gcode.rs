@@ -1,0 +1,673 @@
+//! Toolpaths -> G-code: absolute-E (M82) Klipper writer (Marlin best-effort) with retraction,
+//! Z-hop, fan and minimum-layer-time handling. Pure function, no I/O.
+
+use crate::profile::{Flavor, Profile};
+use crate::toolpath::{Path, Role, ToolLayer};
+use std::f64::consts::PI;
+
+const RETRACT_MIN_TRAVEL_MM: f64 = 2.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GcodeStats {
+    pub layer_count: usize,
+    pub filament_mm: f64,
+    pub filament_g: f64,
+    pub filament_cm3: f64,
+    pub print_time_secs: f64,
+}
+
+fn flavour_name(flavor: &Flavor) -> &'static str {
+    match flavor {
+        Flavor::Klipper => "klipper",
+        Flavor::Marlin => "marlin",
+    }
+}
+
+fn substitute_tokens(text: &str, profile: &Profile) -> String {
+    text.replace(
+        "{nozzle_temp_first_layer}",
+        &format!("{:.0}", profile.nozzle_temp_first_layer),
+    )
+    .replace(
+        "{bed_temp_first_layer}",
+        &format!("{:.0}", profile.bed_temp_first_layer),
+    )
+    .replace("{nozzle_temp}", &format!("{:.0}", profile.nozzle_temp))
+    .replace("{bed_temp}", &format!("{:.0}", profile.bed_temp))
+}
+
+fn effective_fan_percent(layer_index: usize, path_fan: Option<f64>, profile: &Profile) -> f64 {
+    if (layer_index as u64) < u64::from(profile.fan_disable_first_layers) {
+        return 0.0;
+    }
+    let mut pct = path_fan.unwrap_or(profile.fan_max);
+    if !pct.is_finite() {
+        pct = 0.0;
+    }
+    if pct > 0.0 && pct < profile.fan_min {
+        pct = profile.fan_min;
+    }
+    if !pct.is_finite() {
+        return 0.0;
+    }
+    pct.max(0.0).min(100.0)
+}
+
+fn path_extrusion_length(path: &Path) -> f64 {
+    if path.pts.len() < 2 {
+        return 0.0;
+    }
+    let mut total = 0.0;
+    for pair in path.pts.windows(2) {
+        total += pair[0].dist(pair[1]);
+    }
+    if path.closed {
+        total += path.pts[path.pts.len() - 1].dist(path.pts[0]);
+    }
+    total
+}
+
+fn compute_effective_speeds(layers: &[ToolLayer], profile: &Profile) -> Vec<Vec<f64>> {
+    let mut out: Vec<Vec<f64>> = Vec::with_capacity(layers.len());
+    let mut current_xy: Option<crate::math::Vec2> = None;
+    for layer in layers {
+        let mut extrusion_time = 0.0;
+        let mut travel_time = 0.0;
+        for path in &layer.paths {
+            if path.pts.len() < 2 {
+                continue;
+            }
+            if path.speed > 0.0 {
+                extrusion_time += path_extrusion_length(path) / path.speed;
+            }
+            if let Some(cur) = current_xy {
+                if profile.speed_travel > 0.0 {
+                    travel_time += cur.dist(path.pts[0]) / profile.speed_travel;
+                }
+            }
+            let end = if path.closed {
+                path.pts[0]
+            } else {
+                path.pts[path.pts.len() - 1]
+            };
+            current_xy = Some(end);
+        }
+        let raw_time = extrusion_time + travel_time;
+        let slowed = profile.min_layer_time > 0.0
+            && raw_time > 0.0
+            && raw_time < profile.min_layer_time;
+        let scale = if slowed {
+            raw_time / profile.min_layer_time
+        } else {
+            1.0
+        };
+        let mut speeds = Vec::with_capacity(layer.paths.len());
+        for path in &layer.paths {
+            let eff = if slowed {
+                (path.speed * scale).max(profile.min_print_speed)
+            } else {
+                path.speed
+            };
+            speeds.push(eff);
+        }
+        out.push(speeds);
+    }
+    out
+}
+
+pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeStats) {
+    let filament_area = PI * (profile.filament_diameter / 2.0) * (profile.filament_diameter / 2.0);
+    let effective_speeds = compute_effective_speeds(layers, profile);
+    let travel_feed = profile.speed_travel * 60.0;
+
+    let mut body = String::new();
+    let mut e_current: f64 = 0.0;
+    let mut filament_mm: f64 = 0.0;
+    let mut print_time_secs: f64 = 0.0;
+    let mut current_xy: Option<crate::math::Vec2> = None;
+    let mut current_z: Option<f64> = None;
+    let mut retracted = false;
+    let mut hop_pending = false;
+    let mut current_fan: f64 = 0.0;
+    let mut last_role: Option<Role> = None;
+
+    // Temperatures: set then wait, first-layer values.
+    body.push_str(&format!("M140 S{:.0}\n", profile.bed_temp_first_layer));
+    body.push_str(&format!("M104 S{:.0}\n", profile.nozzle_temp_first_layer));
+    body.push_str(&format!("M190 S{:.0}\n", profile.bed_temp_first_layer));
+    body.push_str(&format!("M109 S{:.0}\n", profile.nozzle_temp_first_layer));
+
+    // Start G-code (verbatim apart from token substitution).
+    if !profile.start_gcode.is_empty() {
+        for line in profile.start_gcode.lines() {
+            body.push_str(&substitute_tokens(line, profile));
+            body.push('\n');
+        }
+    }
+    body.push_str("G92 E0\n");
+
+    // Pressure advance, once, right after start block + G92 E0.
+    if profile.pressure_advance > 0.0 {
+        match profile.flavor {
+            Flavor::Klipper => {
+                body.push_str(&format!(
+                    "SET_PRESSURE_ADVANCE ADVANCE={:.3}\n",
+                    profile.pressure_advance
+                ));
+            }
+            // Best-effort Marlin pressure advance; Klipper is the declared target.
+            Flavor::Marlin => {
+                body.push_str(&format!("M900 K{:.3}\n", profile.pressure_advance));
+            }
+        }
+    }
+
+    for (layer_pos, layer) in layers.iter().enumerate() {
+        // Layer-1 temperature change: set only, no waits.
+        if layer.index == 1 {
+            body.push_str(&format!("M140 S{:.0}\n", profile.bed_temp));
+            body.push_str(&format!("M104 S{:.0}\n", profile.nozzle_temp));
+        }
+        body.push_str(";LAYER_CHANGE\n");
+        body.push_str(&format!(";Z:{:.3}\n", layer.z));
+        body.push_str(&format!(";HEIGHT:{:.3}\n", layer.thickness));
+
+        // Layer-change retraction / Z positioning.
+        let want_layer_retract = layer_pos > 0
+            && profile.retract_on_layer_change
+            && profile.retraction_length > 0.0
+            && !retracted
+            && current_xy.is_some();
+        if want_layer_retract {
+            e_current -= profile.retraction_length;
+            body.push_str(&format!(
+                "G1 E{:.5} F{:.0}\n",
+                e_current,
+                profile.retraction_speed * 60.0
+            ));
+            if profile.retraction_speed > 0.0 {
+                print_time_secs += profile.retraction_length / profile.retraction_speed;
+            }
+            retracted = true;
+            if profile.z_hop {
+                let target_z = layer.z + profile.z_hop_height;
+                if current_z.map_or(true, |z| (z - target_z).abs() > 1e-9) {
+                    body.push_str(&format!("G0 Z{:.3} F{:.0}\n", target_z, travel_feed));
+                    if let Some(z) = current_z {
+                        if profile.speed_travel > 0.0 {
+                            print_time_secs += (target_z - z).abs() / profile.speed_travel;
+                        }
+                    }
+                    current_z = Some(target_z);
+                }
+                hop_pending = true;
+            } else if current_z.map_or(true, |z| (z - layer.z).abs() > 1e-9) {
+                body.push_str(&format!("G0 Z{:.3} F{:.0}\n", layer.z, travel_feed));
+                if let Some(z) = current_z {
+                    if profile.speed_travel > 0.0 {
+                        print_time_secs += (layer.z - z).abs() / profile.speed_travel;
+                    }
+                }
+                current_z = Some(layer.z);
+            }
+        } else if current_z.map_or(true, |z| (z - layer.z).abs() > 1e-9) {
+            body.push_str(&format!("G0 Z{:.3} F{:.0}\n", layer.z, travel_feed));
+            if let Some(z) = current_z {
+                if profile.speed_travel > 0.0 {
+                    print_time_secs += (layer.z - z).abs() / profile.speed_travel;
+                }
+            }
+            current_z = Some(layer.z);
+        }
+
+        for (path_idx, path) in layer.paths.iter().enumerate() {
+            if path.pts.len() < 2 {
+                continue;
+            }
+            let effective_speed = effective_speeds[layer_pos][path_idx];
+
+            if last_role != Some(path.role) {
+                body.push_str(&format!(";TYPE:{:?}\n", path.role));
+                last_role = Some(path.role);
+            }
+
+            let fan_pct = effective_fan_percent(layer.index, path.fan, profile);
+            if (fan_pct - current_fan).abs() > 1e-9 {
+                if fan_pct <= 0.0 {
+                    body.push_str("M107\n");
+                } else {
+                    let s = (fan_pct / 100.0 * 255.0).round() as u32;
+                    body.push_str(&format!("M106 S{}\n", s));
+                }
+                current_fan = fan_pct;
+            }
+
+            // Travel to path start, with retraction / Z-hop sequencing.
+            let dest = path.pts[0];
+            let travel_dist = current_xy.map(|cur| cur.dist(dest)).unwrap_or(0.0);
+            let need_retract = !retracted
+                && profile.retraction_length > 0.0
+                && current_xy.is_some()
+                && travel_dist > RETRACT_MIN_TRAVEL_MM;
+            if need_retract {
+                e_current -= profile.retraction_length;
+                body.push_str(&format!(
+                    "G1 E{:.5} F{:.0}\n",
+                    e_current,
+                    profile.retraction_speed * 60.0
+                ));
+                if profile.retraction_speed > 0.0 {
+                    print_time_secs += profile.retraction_length / profile.retraction_speed;
+                }
+                retracted = true;
+                if profile.z_hop {
+                    let cur_z = current_z.unwrap_or(layer.z);
+                    let target_z = cur_z + profile.z_hop_height;
+                    body.push_str(&format!("G0 Z{:.3} F{:.0}\n", target_z, travel_feed));
+                    if profile.speed_travel > 0.0 {
+                        print_time_secs += (target_z - cur_z).abs() / profile.speed_travel;
+                    }
+                    current_z = Some(target_z);
+                    hop_pending = true;
+                }
+            }
+            body.push_str(&format!(
+                "G0 X{:.3} Y{:.3} F{:.0}\n",
+                dest.x, dest.y, travel_feed
+            ));
+            if profile.speed_travel > 0.0 && travel_dist > 0.0 {
+                print_time_secs += travel_dist / profile.speed_travel;
+            }
+            current_xy = Some(dest);
+            if hop_pending {
+                if current_z.map_or(true, |z| (z - layer.z).abs() > 1e-9) {
+                    body.push_str(&format!("G0 Z{:.3} F{:.0}\n", layer.z, travel_feed));
+                    if let Some(z) = current_z {
+                        if profile.speed_travel > 0.0 {
+                            print_time_secs += (layer.z - z).abs() / profile.speed_travel;
+                        }
+                    }
+                }
+                current_z = Some(layer.z);
+                hop_pending = false;
+            }
+
+            // Extrusion segments.
+            let mut destinations: Vec<crate::math::Vec2> =
+                Vec::with_capacity(path.pts.len());
+            destinations.extend_from_slice(&path.pts[1..]);
+            if path.closed {
+                destinations.push(path.pts[0]);
+            }
+            let mut prev = dest;
+            for dest_pt in destinations {
+                let seg_len = prev.dist(dest_pt);
+                if seg_len <= 1e-12 {
+                    prev = dest_pt;
+                    continue;
+                }
+                if retracted {
+                    e_current += profile.retraction_length;
+                    body.push_str(&format!(
+                        "G1 E{:.5} F{:.0}\n",
+                        e_current,
+                        profile.deretraction_speed * 60.0
+                    ));
+                    if profile.deretraction_speed > 0.0 {
+                        print_time_secs +=
+                            profile.retraction_length / profile.deretraction_speed;
+                    }
+                    retracted = false;
+                }
+                let delta_e = if filament_area > 0.0 {
+                    path.width * layer.thickness * seg_len * path.flow * profile.flow_ratio
+                        / filament_area
+                } else {
+                    0.0
+                };
+                e_current += delta_e;
+                if delta_e > 0.0 {
+                    filament_mm += delta_e;
+                }
+                if effective_speed > 0.0 {
+                    print_time_secs += seg_len / effective_speed;
+                }
+                body.push_str(&format!(
+                    "G1 X{:.3} Y{:.3} E{:.5} F{:.0}\n",
+                    dest_pt.x,
+                    dest_pt.y,
+                    e_current,
+                    effective_speed * 60.0
+                ));
+                prev = dest_pt;
+                current_xy = Some(dest_pt);
+            }
+        }
+    }
+
+    body.push_str("M107\n");
+    if !profile.end_gcode.is_empty() {
+        for line in profile.end_gcode.lines() {
+            body.push_str(&substitute_tokens(line, profile));
+            body.push('\n');
+        }
+    }
+
+    let filament_cm3 = if filament_area > 0.0 {
+        filament_mm * filament_area / 1000.0
+    } else {
+        0.0
+    };
+    let filament_g = filament_cm3 * profile.filament_density;
+    let stats = GcodeStats {
+        layer_count: layers.len(),
+        filament_mm,
+        filament_g,
+        filament_cm3,
+        print_time_secs,
+    };
+
+    let mut out = String::new();
+    out.push_str("; generated by just-slicer\n");
+    out.push_str(&format!("; flavour: {}\n", flavour_name(&profile.flavor)));
+    out.push_str(&format!("; total filament used [g] = {:.2}\n", stats.filament_g));
+    out.push_str(&format!("; filament used [cm3] = {:.2}\n", stats.filament_cm3));
+    out.push_str(&format!("; filament used [mm] = {:.1}\n", stats.filament_mm));
+    out.push_str(&format!(
+        "; estimated printing time (normal mode) = {:.0}s\n",
+        stats.print_time_secs
+    ));
+    out.push_str(&format!("; total layers count = {}\n", stats.layer_count));
+    out.push_str(&format!("; layer_height = {:.3}\n", profile.layer_height));
+    out.push_str("G21\n");
+    out.push_str("G90\n");
+    out.push_str("M82\n");
+    out.push_str(&body);
+    (out, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Vec2;
+    use crate::toolpath::Path;
+
+    fn make_path(
+        role: Role,
+        pts: &[(f64, f64)],
+        closed: bool,
+        width: f64,
+        speed: f64,
+    ) -> Path {
+        Path {
+            role,
+            pts: pts.iter().map(|&(x, y)| Vec2::new(x, y)).collect(),
+            closed,
+            width,
+            speed,
+            flow: 1.0,
+            fan: None,
+        }
+    }
+
+    fn make_layer(index: usize, z: f64, thickness: f64, paths: Vec<Path>) -> ToolLayer {
+        ToolLayer {
+            index,
+            z,
+            thickness,
+            paths,
+        }
+    }
+
+    fn base_profile() -> Profile {
+        let mut p = Profile::default();
+        p.min_layer_time = 0.0;
+        p.retraction_length = 0.0;
+        p.fan_disable_first_layers = 0;
+        p.pressure_advance = 0.0;
+        // Isolate tests from the default end G-code's own `G1 E-4` move.
+        p.start_gcode = String::new();
+        p.end_gcode = String::new();
+        p
+    }
+
+    fn token_f64(line: &str, prefix: char) -> Option<f64> {
+        for tok in line.split_whitespace() {
+            if tok.starts_with(prefix) {
+                return tok[1..].parse::<f64>().ok();
+            }
+        }
+        None
+    }
+
+    fn extrusion_lines(gcode: &str) -> Vec<&str> {
+        gcode
+            .lines()
+            .filter(|l| l.starts_with("G1 X"))
+            .collect()
+    }
+
+    #[test]
+    fn a_closed_square_e_math_and_feed() {
+        let mut p = base_profile();
+        p.flow_ratio = 1.0;
+        let path = make_path(
+            Role::OuterWall,
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+            true,
+            0.42,
+            40.0,
+        );
+        let layers = vec![make_layer(0, 0.2, 0.2, vec![path])];
+        let (gcode, stats) = write_gcode(&layers, &p);
+        let lines = extrusion_lines(&gcode);
+        assert_eq!(lines.len(), 4, "closed square must have 4 segments: {}", gcode);
+        let area = std::f64::consts::PI * (p.filament_diameter / 2.0).powi(2);
+        let expected_delta = 0.42 * 0.2 * 10.0 * 1.0 * p.flow_ratio / area;
+        let mut prev_e = 0.0;
+        for line in &lines {
+            assert!(line.contains("F2400"), "feed must be F2400: {}", line);
+            let e = token_f64(line, 'E').expect("extrusion line has E");
+            let delta = e - prev_e;
+            assert!(
+                (delta - expected_delta).abs() < 1e-4,
+                "delta {} vs expected {} in {}",
+                delta,
+                expected_delta,
+                line
+            );
+            prev_e = e;
+        }
+        assert!((stats.filament_mm - expected_delta * 4.0).abs() < 1e-4);
+        assert_eq!(stats.layer_count, 1);
+    }
+
+    #[test]
+    fn b_retraction_and_z_hop_over_long_travel() {
+        let mut p = base_profile();
+        p.retraction_length = 0.8;
+        p.retraction_speed = 40.0;
+        p.deretraction_speed = 30.0;
+        p.z_hop = true;
+        p.z_hop_height = 0.4;
+        let first = make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0);
+        let second = make_path(Role::OuterWall, &[(20.0, 0.0), (30.0, 0.0)], false, 0.42, 40.0);
+        let layers = vec![make_layer(0, 0.2, 0.2, vec![first, second])];
+        let (gcode, _stats) = write_gcode(&layers, &p);
+        let lines: Vec<&str> = gcode.lines().collect();
+        // Pure-E lines are retract / deretract moves.
+        let e_lines: Vec<(usize, f64)> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with("G1 E"))
+            .map(|(i, l)| (i, token_f64(l, 'E').expect("E value")))
+            .collect();
+        assert_eq!(e_lines.len(), 2, "expected retract+deretract: {}", gcode);
+        let (retract_idx, retract_e) = e_lines[0];
+        let (deretract_idx, deretract_e) = e_lines[1];
+        // E before retract is the first segment's E (also a G1 X line).
+        let first_extrusion_e = token_f64(extrusion_lines(&gcode)[0], 'E').expect("E");
+        assert!(
+            (first_extrusion_e - retract_e - 0.8).abs() < 1e-4,
+            "retract must drop E by 0.8: {} -> {}",
+            first_extrusion_e,
+            retract_e
+        );
+        assert!(
+            (deretract_e - first_extrusion_e).abs() < 1e-4,
+            "deretract must restore E: {} vs {}",
+            deretract_e,
+            first_extrusion_e
+        );
+        assert!(retract_idx < deretract_idx);
+        // A Z lift above the layer Z must appear between retract and deretract.
+        let between = &lines[retract_idx + 1..deretract_idx];
+        let has_lift = between.iter().any(|l| {
+            l.starts_with("G0 Z") && token_f64(l, 'Z').map(|z| z > 0.2 + 1e-9).unwrap_or(false)
+        });
+        assert!(has_lift, "Z-hop lift missing between retract/deretract: {}", gcode);
+        let has_lower = between.iter().any(|l| {
+            l.starts_with("G0 Z") && token_f64(l, 'Z').map(|z| (z - 0.2).abs() < 1e-9).unwrap_or(false)
+        });
+        assert!(has_lower, "Z-hop lower missing: {}", gcode);
+    }
+
+    #[test]
+    fn c_pressure_advance_per_flavour() {
+        let mut p = base_profile();
+        p.pressure_advance = 0.04;
+        p.flavor = Flavor::Klipper;
+        let (gcode, _) = write_gcode(&[], &p);
+        assert!(
+            gcode.contains("SET_PRESSURE_ADVANCE ADVANCE=0.040"),
+            "klipper PA missing: {}",
+            gcode
+        );
+        assert!(!gcode.contains("M900"), "marlin PA must not appear for klipper");
+
+        p.flavor = Flavor::Marlin;
+        let (gcode, _) = write_gcode(&[], &p);
+        assert!(gcode.contains("M900 K0.040"), "marlin PA missing: {}", gcode);
+        assert!(!gcode.contains("SET_PRESSURE_ADVANCE"));
+
+        p.pressure_advance = 0.0;
+        p.flavor = Flavor::Klipper;
+        let (gcode, _) = write_gcode(&[], &p);
+        assert!(!gcode.contains("SET_PRESSURE_ADVANCE"));
+        assert!(!gcode.contains("M900"));
+    }
+
+    #[test]
+    fn d_fan_disable_first_layers_and_bridge_restore() {
+        // Disabled on layer 0, enabled on layer 1.
+        let mut p = base_profile();
+        p.fan_disable_first_layers = 1;
+        p.fan_min = 40.0;
+        p.fan_max = 100.0;
+        let layer0 = make_layer(
+            0,
+            0.2,
+            0.2,
+            vec![make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0)],
+        );
+        let layer1 = make_layer(
+            1,
+            0.4,
+            0.2,
+            vec![make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0)],
+        );
+        let (gcode, _) = write_gcode(&[layer0, layer1], &p);
+        let sections: Vec<&str> = gcode.split(";LAYER_CHANGE").collect();
+        assert_eq!(sections.len(), 3, "two layers expected: {}", gcode);
+        assert!(
+            !sections[1].contains("M106"),
+            "layer 0 fan must stay off: {}",
+            sections[1]
+        );
+        assert!(
+            sections[2].contains("M106 S255"),
+            "layer 1 fan must be M106 S255: {}",
+            sections[2]
+        );
+
+        // Bridge fan overrides the layer fan and is restored afterwards.
+        let mut p2 = base_profile();
+        p2.fan_disable_first_layers = 0;
+        p2.fan_min = 40.0;
+        p2.fan_max = 50.0;
+        let mut bridge = make_path(Role::Bridge, &[(20.0, 0.0), (30.0, 0.0)], false, 0.42, 25.0);
+        bridge.fan = Some(100.0);
+        let layer = make_layer(
+            0,
+            0.2,
+            0.2,
+            vec![
+                make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0),
+                bridge,
+                make_path(Role::OuterWall, &[(40.0, 0.0), (50.0, 0.0)], false, 0.42, 40.0),
+            ],
+        );
+        let (gcode2, _) = write_gcode(&[layer], &p2);
+        let fan_lines: Vec<&str> = gcode2
+            .lines()
+            .filter(|l| l.starts_with("M106"))
+            .collect();
+        assert_eq!(
+            fan_lines,
+            vec!["M106 S128", "M106 S255", "M106 S128"],
+            "bridge fan must override then restore: {}",
+            gcode2
+        );
+    }
+
+    #[test]
+    fn e_min_layer_time_slowdown_floor() {
+        let mut p = base_profile();
+        p.min_layer_time = 100.0;
+        p.min_print_speed = 10.0;
+        let layer = make_layer(
+            0,
+            0.2,
+            0.2,
+            vec![make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0)],
+        );
+        let (gcode, _) = write_gcode(&[layer], &p);
+        let lines = extrusion_lines(&gcode);
+        assert_eq!(lines.len(), 1);
+        for line in &lines {
+            let f = token_f64(line, 'F').expect("feed");
+            assert!(f < 2400.0, "slowdown must lower feed below F2400: {}", line);
+            assert!(
+                (f - 600.0).abs() < 1e-9,
+                "feed must floor at min_print_speed*60=600: {}",
+                line
+            );
+        }
+    }
+
+    #[test]
+    fn f_empty_input_is_total() {
+        let p = Profile::default();
+        let (gcode, stats) = write_gcode(&[], &p);
+        assert_eq!(stats.layer_count, 0);
+        assert_eq!(stats.filament_mm, 0.0);
+        assert_eq!(stats.filament_g, 0.0);
+        assert_eq!(stats.filament_cm3, 0.0);
+        assert_eq!(stats.print_time_secs, 0.0);
+        assert!(gcode.contains("; generated by just-slicer"));
+        assert!(gcode.contains("G92 E0"));
+        assert!(gcode.contains("M107"));
+        // Default end G-code must be present at the very end.
+        assert!(
+            gcode.trim_end().ends_with("M84"),
+            "end gcode missing: {}",
+            gcode
+        );
+        for line in p.end_gcode.lines() {
+            assert!(gcode.contains(line), "end line missing: {}", line);
+        }
+    }
+}
+
+
+

@@ -1,0 +1,13 @@
+[package]
+name = "just-slicer-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI for just-slicer-core. The core is fully usable without any UI."
+
+[dependencies]
+just-slicer-core = { path = "../just-slicer-core" }
+
+[[bin]]
+name = "just-slicer"
+path = "src/main.rs"

@@ -1,0 +1,125 @@
+// Integration tests for the public just-slicer-core pipeline API.
+// Public-API tests live here (unitTestsMode = new); private-helper tests
+// live in-module. Imports are only `just_slicer_core::` paths and `std::`.
+
+use just_slicer_core::mesh::load_file;
+use just_slicer_core::{
+    build_tool_layers, slice_file, write_gcode, Flavor, Profile, Role, SliceOptions, SlicerError,
+};
+use std::path::Path;
+
+fn cube_path() -> &'static str {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cube.stl")
+}
+
+fn default_profile_path() -> String {
+    format!("{}/../../profiles/default.json", env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn load_file_cube_has_12_triangles_and_20mm_bbox() {
+    let mesh = load_file(Path::new(cube_path())).expect("cube fixture loads");
+    assert_eq!(mesh.triangles.len(), 12);
+    let size = mesh.bbox().size();
+    assert!((size.x - 20.0).abs() <= 1e-9, "size.x = {}", size.x);
+    assert!((size.y - 20.0).abs() <= 1e-9, "size.y = {}", size.y);
+    assert!((size.z - 20.0).abs() <= 1e-9, "size.z = {}", size.z);
+}
+
+#[test]
+fn empty_json_profile_equals_default_on_pinned_fields() {
+    let parsed = Profile::from_json_text("{}").expect("empty object parses");
+    let default = Profile::default();
+    assert_eq!(parsed.layer_height, default.layer_height);
+    assert_eq!(parsed.bed_x, default.bed_x);
+    assert_eq!(parsed.flavor, default.flavor);
+}
+
+#[test]
+fn default_json_profile_matches_defaults_on_listed_keys() {
+    let text =
+        std::fs::read_to_string(default_profile_path()).expect("profiles/default.json readable");
+    let parsed = Profile::from_json_text(&text).expect("profiles/default.json parses");
+    let default = Profile::default();
+    // profiles/default.json lists exactly these keys; each must equal the
+    // Profile::default() value.
+    assert_eq!(parsed.flavor, Flavor::Klipper);
+    assert_eq!(parsed.flavor, default.flavor);
+    assert_eq!(parsed.layer_height, default.layer_height);
+    assert_eq!(parsed.first_layer_height, default.first_layer_height);
+    assert_eq!(parsed.nozzle_temp, default.nozzle_temp);
+    assert_eq!(parsed.nozzle_temp_first_layer, default.nozzle_temp_first_layer);
+    assert_eq!(parsed.bed_temp, default.bed_temp);
+    assert_eq!(parsed.bed_temp_first_layer, default.bed_temp_first_layer);
+    assert_eq!(parsed.fan_disable_first_layers, default.fan_disable_first_layers);
+    assert_eq!(parsed.retraction_length, default.retraction_length);
+    assert_eq!(parsed.pressure_advance, default.pressure_advance);
+}
+
+#[test]
+fn slice_file_cube_produces_100_layers_and_stats() {
+    // Layer-count derivation: Profile::layer_z is 0.28 for index 0 and
+    // 0.28 + 0.2 * index afterwards (first_layer_height 0.28, layer_height
+    // 0.2); slicer::slice_mesh stops once top - thickness >= max_z, which
+    // for the 20 mm cube first happens at index 100, so indices 0..=99
+    // produce exactly 100 layers.
+    let out = slice_file(
+        Path::new(cube_path()),
+        &Profile::default(),
+        &SliceOptions::default(),
+    )
+    .expect("cube slices");
+    assert_eq!(out.stats.layer_count, 100);
+    assert!(out.stats.filament_mm > 0.0, "filament_mm = {}", out.stats.filament_mm);
+    assert!(out.stats.filament_g > 0.0, "filament_g = {}", out.stats.filament_g);
+    assert!(
+        out.stats.print_time_secs > 0.0,
+        "print_time_secs = {}",
+        out.stats.print_time_secs
+    );
+    assert_eq!(out.gcode.matches(";LAYER_CHANGE").count(), 100);
+    assert!(out.gcode.contains(";TYPE:OuterWall"));
+}
+
+#[test]
+fn build_tool_layers_without_support_has_outer_wall_and_no_support() {
+    let mesh = load_file(Path::new(cube_path())).expect("cube fixture loads");
+    let mut profile = Profile::default();
+    profile.enable_support = false;
+    let layers = build_tool_layers(&mesh, &profile);
+    assert!(!layers.is_empty());
+    let has_outer_wall = layers
+        .iter()
+        .flat_map(|layer| layer.paths.iter())
+        .any(|path| path.role == Role::OuterWall);
+    assert!(has_outer_wall, "expected at least one OuterWall path");
+    let has_support = layers
+        .iter()
+        .flat_map(|layer| layer.paths.iter())
+        .any(|path| path.role == Role::Support);
+    assert!(!has_support, "expected no Support paths with enable_support: false");
+}
+
+#[test]
+fn slice_file_rejects_zero_scale_as_geometry_error() {
+    let opts = SliceOptions {
+        scale: Some(0.0),
+        ..Default::default()
+    };
+    let result = slice_file(Path::new(cube_path()), &Profile::default(), &opts);
+    assert!(
+        matches!(result, Err(SlicerError::Geometry(_))),
+        "expected Geometry error, got {:?}",
+        result
+    );
+}
+
+#[test]
+fn write_gcode_empty_input_returns_zeroed_stats() {
+    let (_gcode, stats) = write_gcode(&[], &Profile::default());
+    assert_eq!(stats.layer_count, 0);
+    assert_eq!(stats.filament_mm, 0.0);
+    assert_eq!(stats.filament_g, 0.0);
+    assert_eq!(stats.filament_cm3, 0.0);
+    assert_eq!(stats.print_time_secs, 0.0);
+}

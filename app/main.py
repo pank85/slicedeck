@@ -827,7 +827,154 @@ def run_slice(jid: str) -> None:
         write_job(jid, status="failed", error=f"profile: {type(exc).__name__}: {exc}")
 
 
+_JUST_SLICER_DEFAULT_SPEEDS = {
+    "speed_outer_wall": 40.0,
+    "speed_inner_wall": 60.0,
+    "speed_infill": 80.0,
+    "speed_top": 30.0,
+    "speed_travel": 150.0,
+    "speed_first_layer": 20.0,
+    "speed_bridge": 25.0,
+    "speed_support": 60.0,
+    "speed_ironing": 15.0,
+}
+
+
+def build_just_slicer_profile(
+    snapshot: dict | None,
+    options: dict | None,
+    bed_size: tuple[float, float],
+) -> dict:
+    """Build a ``just-slicer`` JSON profile from a Klipper snapshot + job options."""
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    opts = options if isinstance(options, dict) else {}
+    profile: dict = {
+        "flavor": "klipper",
+        "bed_x": float(snap.get("bed_x") or bed_size[0]),
+        "bed_y": float(snap.get("bed_y") or bed_size[1]),
+    }
+    for key in (
+        "max_height",
+        "nozzle_diameter",
+        "filament_diameter",
+        "pressure_advance",
+        "retraction_length",
+        "retraction_speed",
+        "deretraction_speed",
+    ):
+        val = snap.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            profile[key] = float(val)
+
+    max_velocity = snap.get("max_velocity")
+    cap = (
+        float(max_velocity)
+        if isinstance(max_velocity, (int, float)) and not isinstance(max_velocity, bool) and max_velocity > 0
+        else None
+    )
+    for speed_key, default_speed in _JUST_SLICER_DEFAULT_SPEEDS.items():
+        profile[speed_key] = min(default_speed, cap) if cap is not None else default_speed
+
+    if opts.get("layer_height") is not None:
+        try:
+            profile["layer_height"] = float(opts["layer_height"])
+        except (TypeError, ValueError):
+            pass
+    if opts.get("infill_density") is not None:
+        try:
+            val = float(opts["infill_density"])
+            profile["infill_density"] = val / 100.0 if val > 1.0 else val
+        except (TypeError, ValueError):
+            pass
+    if opts.get("enable_support") is not None:
+        profile["enable_support"] = bool(opts["enable_support"])
+    if opts.get("wall_loops") is not None:
+        try:
+            profile["wall_loops"] = max(1, int(opts["wall_loops"]))
+        except (TypeError, ValueError):
+            pass
+    return profile
+
+
+def refresh_klipper_snapshot(pid: str) -> dict | None:
+    """Refresh and persist a printer's Klipper snapshot; falls back to the stored copy."""
+    try:
+        target = printer_target(pid)
+    except HTTPException:
+        return None
+    client = moonraker.MoonrakerClient(target.url, target.api_key, CONFIG.moonraker_root)
+    try:
+        snap = client.klipper_snapshot()
+    except moonraker.MoonrakerError:
+        return STORE.get_klipper_snapshot(pid)
+    try:
+        return STORE.set_klipper_snapshot(pid, snap)
+    except printers.PrinterStoreError:
+        return snap
+
+
+def _run_slice_just_slicer(jid, job, d, src, out, options):
+    plate = job.get("plate")
+    selector = 0
+    if "plate" in job:
+        if (not isinstance(plate, dict) or type(plate.get("index")) is not int
+                or type(plate.get("count")) is not int
+                or not 1 <= plate["index"] <= plate["count"] <= archives.ZIP_MAX_MEMBERS):
+            write_job(jid, status="failed", error="invalid plate selector; re-upload the project")
+            return
+        selector = plate["index"]
+    active = STORE.active(SEED)
+    snapshot = refresh_klipper_snapshot(active.id) if active is not None else None
+    profile_data = build_just_slicer_profile(snapshot, options, CONFIG.bed_size)
+    profile_path = d / "just_slicer_profile.json"
+    profile_path.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")
+
+    target = SLICED / jid / f"{job_output_name(job)}.gcode"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(CONFIG.just_slicer_bin),
+        "slice",
+        str(src),
+        "--profile", str(profile_path),
+        "--output", str(target),
+    ]
+    if bool((options or {}).get("auto_orient")) and not job.get("support_fins"):
+        cmd += ["--orient"]
+    if selector >= 1:
+        cmd += ["--plate", str(selector)]
+
+    t0 = time.time()
+    try:
+        proc = subprocess.run(
+            cmd, cwd=str(d), capture_output=True, text=True,
+            timeout=CONFIG.slice_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        write_job(jid, status="failed", error=f"slice timed out after {CONFIG.slice_timeout}s")
+        return
+    except Exception as exc:  # noqa: BLE001 - surface anything to the UI
+        write_job(jid, status="failed", error=f"{type(exc).__name__}: {exc}")
+        return
+    elapsed = round(time.time() - t0, 1)
+    if proc.returncode != 0 or not target.exists():
+        detail = (proc.stderr or proc.stdout or "")[-600:]
+        write_job(jid, status="failed", elapsed=elapsed,
+                  error=f"just-slicer failed (exit {proc.returncode}): {detail}")
+        return
+    try:
+        stats = parse_gcode_stats(target)
+        write_job(jid, status="sliced", elapsed=elapsed, gcode=target.name,
+                  gcode_dir="sliced", gcode_bytes=target.stat().st_size, stats=stats,
+                  layer_height=(profile_data.get("layer_height") or stats.get("layer_height")),
+                  slicer_backend="just-slicer")
+    except Exception as exc:  # noqa: BLE001 - surface anything to the UI
+        write_job(jid, status="failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def _run_slice_effective(jid, job, d, src, out, paths, options):
+    if CONFIG.slicer_backend == "just-slicer":
+        _run_slice_just_slicer(jid, job, d, src, out, options)
+        return
     plate = job.get("plate")
     selector = 0
     if "plate" in job:
@@ -1220,12 +1367,34 @@ def api_test_printer(pid: str):
     """Probe one printer without touching the selection; an offline printer is a 200."""
     target = printer_target(pid)
     started = time.monotonic()
-    info = moonraker.MoonrakerClient(target.url, target.api_key,
-                                     CONFIG.moonraker_root).printer_state()
+    client = moonraker.MoonrakerClient(target.url, target.api_key, CONFIG.moonraker_root)
+    info = client.printer_state()
     elapsed_ms = int((time.monotonic() - started) * 1000)
+    snapshot = None
+    if info.get("ok"):
+        try:
+            snap = client.klipper_snapshot()
+            snapshot = STORE.set_klipper_snapshot(pid, snap)
+        except (moonraker.MoonrakerError, printers.PrinterStoreError):
+            snapshot = STORE.get_klipper_snapshot(pid)
+    else:
+        snapshot = STORE.get_klipper_snapshot(pid)
     return {"ok": bool(info.get("ok")), "state": info.get("state") or "unknown",
             "webhooks": info.get("webhooks"), "error": info.get("error"),
-            "url": target.url, "ms": elapsed_ms}
+            "url": target.url, "ms": elapsed_ms, "klipper_snapshot": snapshot}
+
+
+@app.post("/api/printers/{pid}/refresh-klipper")
+def api_refresh_klipper(pid: str):
+    """Fetch and persist the printer's Klipper machine snapshot."""
+    target = printer_target(pid)
+    client = moonraker.MoonrakerClient(target.url, target.api_key, CONFIG.moonraker_root)
+    try:
+        snap = client.klipper_snapshot()
+    except moonraker.MoonrakerError as exc:
+        raise HTTPException(exc.http_status, str(exc)) from exc
+    stored = printer_call(STORE.set_klipper_snapshot, pid, snap)
+    return {"id": pid, "klipper_snapshot": stored}
 
 
 # ---------------------------------------------------------------- upload

@@ -160,7 +160,7 @@ def test_add_printer_persists_a_versioned_file_with_encrypted_key(
     assert len(data["printers"]) == 1
     entry = data["printers"][0]
     assert set(entry) == {"id", "name", "url", "api_key_enc", "created", "updated",
-                          "profiles", "ui_url"}
+                          "profiles", "ui_url", "klipper_snapshot"}
     assert entry["profiles"] is None
     assert entry["ui_url"] == ""                 # no embedded UI unless one is set
     assert printers.PRINTER_ID_RE.fullmatch(entry["id"])
@@ -334,7 +334,7 @@ def test_views_mask_keys_and_hide_the_token(store: printers.PrinterStore) -> Non
     stored, env = views
     assert set(stored) == {"id", "name", "url", "ui_url", "api_key_masked", "has_api_key",
                            "selected", "source", "editable", "pairing_editable", "profiles",
-                           "created", "updated"}
+                           "klipper_snapshot", "created", "updated"}
     assert stored["id"] == printer.id
     assert stored["api_key_masked"] == printers.MASK + "cdef"
     assert stored["has_api_key"] is True

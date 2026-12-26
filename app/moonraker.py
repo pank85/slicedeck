@@ -17,10 +17,12 @@ unchanged, so the UI stays actionable instead of seeing a generic 500.
 from __future__ import annotations
 
 import json
+import math
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -35,6 +37,7 @@ __all__ = [
     "MoonrakerFileMissing",
     "MoonrakerBusy",
     "MoonrakerClient",
+    "parse_klipper_snapshot",
 ]
 
 DEFAULT_OBJECTS = ("print_stats", "webhooks", "virtual_sdcard", "extruder", "heater_bed", "toolhead")
@@ -241,6 +244,11 @@ class MoonrakerClient:
         except MoonrakerError as exc:
             return {"ok": False, "state": "offline", "error": str(exc)}
 
+    def klipper_snapshot(self) -> dict[str, Any]:
+        """Fetch machine geometry, nozzle, motion limits, and macros from Klipper."""
+        status = self.query_objects(("toolhead", "extruder", "configfile"))
+        return parse_klipper_snapshot(status)
+
     def saved_layer_info(self) -> dict[str, Any]:
         """Read ``current_layer`` from Klipper's ``[save_variables]`` (``variables.cfg``) or ``print_stats``."""
         status = self.query_objects(("save_variables", "print_stats"))
@@ -309,6 +317,124 @@ class MoonrakerClient:
                     http_code=404,
                 ) from exc
             raise
+
+
+def _positive_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if 0.0 < num < math.inf else None
+
+
+def _nonneg_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if 0.0 <= num < math.inf else None
+
+
+def _axis_span(axis_min: Any, axis_max: Any, index: int) -> float | None:
+    if isinstance(axis_min, (list, tuple)) and isinstance(axis_max, (list, tuple)):
+        if len(axis_min) > index and len(axis_max) > index:
+            try:
+                lo = float(axis_min[index])
+                hi = float(axis_max[index])
+            except (TypeError, ValueError):
+                return None
+            if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
+                return round(hi - lo, 3)
+    return None
+
+
+def _stepper_span(section: Any) -> tuple[float | None, float | None]:
+    """Return ``(span, max_pos)`` for a ``stepper_*`` config section."""
+    if not isinstance(section, dict):
+        return None, None
+    try:
+        lo = float(section.get("position_min", 0.0))
+        hi = float(section["position_max"])
+    except (KeyError, TypeError, ValueError):
+        return None, None
+    if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
+        return round(hi - lo, 3), round(hi, 3)
+    return None, None
+
+
+def parse_klipper_snapshot(
+    status: dict[str, Any],
+    *,
+    fetched_at: str | None = None,
+) -> dict[str, Any]:
+    """Extract slicing-relevant machine facts from a Moonraker object query."""
+    toolhead = status.get("toolhead") if isinstance(status.get("toolhead"), dict) else {}
+    extruder = status.get("extruder") if isinstance(status.get("extruder"), dict) else {}
+    configfile = status.get("configfile") if isinstance(status.get("configfile"), dict) else {}
+    raw_settings = configfile.get("settings") if isinstance(configfile.get("settings"), dict) else {}
+    settings = {
+        str(k).lower(): v for k, v in raw_settings.items() if isinstance(v, dict)
+    }
+
+    printer_cfg = settings.get("printer", {})
+    extruder_cfg = settings.get("extruder", {})
+    retraction_cfg = settings.get("firmware_retraction", {})
+
+    axis_min = toolhead.get("axis_minimum")
+    axis_max = toolhead.get("axis_maximum")
+    sx_span, _ = _stepper_span(settings.get("stepper_x"))
+    sy_span, _ = _stepper_span(settings.get("stepper_y"))
+    _, sz_max = _stepper_span(settings.get("stepper_z"))
+
+    bed_x = _axis_span(axis_min, axis_max, 0) or sx_span
+    bed_y = _axis_span(axis_min, axis_max, 1) or sy_span
+    max_height: float | None = None
+    if isinstance(axis_max, (list, tuple)) and len(axis_max) > 2:
+        max_height = _positive_float(axis_max[2])
+    if max_height is None:
+        max_height = sz_max
+
+    nozzle_diameter = _positive_float(extruder_cfg.get("nozzle_diameter"))
+    filament_diameter = _positive_float(extruder_cfg.get("filament_diameter"))
+    max_velocity = _positive_float(toolhead.get("max_velocity")) or _positive_float(
+        printer_cfg.get("max_velocity")
+    )
+    max_accel = _positive_float(toolhead.get("max_accel")) or _positive_float(
+        printer_cfg.get("max_accel")
+    )
+    pressure_advance = _nonneg_float(extruder.get("pressure_advance"))
+    if pressure_advance is None:
+        pressure_advance = _nonneg_float(extruder_cfg.get("pressure_advance"))
+
+    stamp = fetched_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    snapshot: dict[str, Any] = {
+        "fetched_at": stamp,
+        "has_start_print_macro": "gcode_macro start_print" in settings,
+        "has_end_print_macro": "gcode_macro end_print" in settings,
+    }
+    kinematics = printer_cfg.get("kinematics")
+    if isinstance(kinematics, str) and kinematics.strip():
+        snapshot["kinematics"] = kinematics.strip()
+    for key, val in (
+        ("bed_x", bed_x),
+        ("bed_y", bed_y),
+        ("max_height", max_height),
+        ("nozzle_diameter", nozzle_diameter),
+        ("filament_diameter", filament_diameter),
+        ("max_velocity", max_velocity),
+        ("max_accel", max_accel),
+        ("pressure_advance", pressure_advance),
+        ("retraction_length", _nonneg_float(retraction_cfg.get("retract_length"))),
+        ("retraction_speed", _positive_float(retraction_cfg.get("retract_speed"))),
+        ("deretraction_speed", _positive_float(retraction_cfg.get("unretract_speed"))),
+    ):
+        if val is not None:
+            snapshot[key] = round(val, 4) if isinstance(val, float) else val
+    return snapshot
 
 
 def _as_float(value: Any) -> float:

@@ -82,6 +82,7 @@ class Printer:
     updated: str
     profiles: dict[str, str] | None = None
     ui_url: str = ""
+    klipper_snapshot: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,7 +330,10 @@ def _parse_printer(entry: object, version: int) -> Printer | None:
     if not PRINTER_ID_RE.fullmatch(fields["id"]):
         return None
     profiles = normalise_profiles(entry.get("profiles")) if version >= 2 else None
-    return Printer(**fields, profiles=profiles, ui_url=_stored_ui_url(entry.get("ui_url")))
+    snapshot = entry.get("klipper_snapshot")
+    klipper_snapshot = dict(snapshot) if isinstance(snapshot, dict) else None
+    return Printer(**fields, profiles=profiles, ui_url=_stored_ui_url(entry.get("ui_url")),
+                   klipper_snapshot=klipper_snapshot)
 
 
 def _stored_ui_url(raw: object) -> str:
@@ -365,42 +369,44 @@ def _parse_env_profiles(data: dict, version: int) -> dict[str, str] | None:
 
 
 def _parse_document(
-        data: object) -> tuple[list[Printer], str | None, dict[str, str] | None, str | None]:
-    """Return ``(printers, selected_id, env_profiles, error)`` for a decoded ``printers.json``.
+        data: object) -> tuple[list[Printer], str | None, dict[str, str] | None, dict | None, str | None]:
+    """Return ``(printers, selected_id, env_profiles, env_snapshot, error)`` for a decoded ``printers.json``.
 
     Versions 1 and 2 load; a version 1 document reads with ``profiles=None`` and is only
     rewritten as version 2 by the next mutation, so reading never migrates the file.
     """
     if not isinstance(data, dict):
-        return [], None, None, "printers.json must contain a JSON object"
+        return [], None, None, None, "printers.json must contain a JSON object"
     version = data.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
-        return [], None, None, f"printers.json has no integer version (found {version!r})"
+        return [], None, None, None, f"printers.json has no integer version (found {version!r})"
     if version > PRINTERS_VERSION:
-        return [], None, None, f"printers.json version {version} is newer than this build"
+        return [], None, None, None, f"printers.json version {version} is newer than this build"
     if version not in (1, PRINTERS_VERSION):
-        return [], None, None, (f"printers.json version {version} is not supported "
-                                f"(this build writes version {PRINTERS_VERSION})")
+        return [], None, None, None, (f"printers.json version {version} is not supported "
+                                      f"(this build writes version {PRINTERS_VERSION})")
     selected = data.get("selected_id")
     if selected == "":
         selected = None
     if selected is not None and not isinstance(selected, str):
-        return [], None, None, "printers.json selected_id must be a string or null"
+        return [], None, None, None, "printers.json selected_id must be a string or null"
     entries = data.get("printers", [])
     if not isinstance(entries, list):
-        return [], None, None, "printers.json printers must be a list"
+        return [], None, None, None, "printers.json printers must be a list"
     printers = []
     for entry in entries:
         try:
             printer = _parse_printer(entry, version)
         except PrinterError as exc:
-            return [], None, None, ("printers.json contains an invalid profile pairing: "
-                                    f"{exc}")
+            return [], None, None, None, ("printers.json contains an invalid profile pairing: "
+                                          f"{exc}")
         if printer is None:
-            return [], None, None, (
+            return [], None, None, None, (
                 "printers.json contains a printer record with missing fields")
         printers.append(printer)
-    return printers, selected, _parse_env_profiles(data, version), None
+    raw_env_snap = data.get("env_klipper_snapshot")
+    env_snapshot = dict(raw_env_snap) if isinstance(raw_env_snap, dict) else None
+    return printers, selected, _parse_env_profiles(data, version), env_snapshot, None
 
 
 # ---------------------------------------------------------------- store
@@ -422,6 +428,7 @@ class PrinterStore:
         self._printers: list[Printer] = []
         self._selected_id: str | None = None
         self._env_profiles: dict[str, str] | None = None
+        self._env_klipper_snapshot: dict | None = None
         self._key = bytes(key)
         try:
             Fernet(self._key)
@@ -452,6 +459,7 @@ class PrinterStore:
             self._printers = []
             self._selected_id = None
             self._env_profiles = None
+            self._env_klipper_snapshot = None
             return
         except OSError as exc:
             self.corrupt = f"printers.json cannot be read: {exc.strerror or exc}"
@@ -462,13 +470,14 @@ class PrinterStore:
             self.corrupt = ("printers.json is not valid JSON: fix or remove it in the data "
                             "directory (it is never overwritten while unreadable)")
             return
-        printers, selected, env_profiles, error = _parse_document(data)
+        printers, selected, env_profiles, env_snapshot, error = _parse_document(data)
         if error is not None:
             self.corrupt = error
             return
         self._printers = printers
         self._selected_id = selected
         self._env_profiles = env_profiles
+        self._env_klipper_snapshot = env_snapshot
         self.corrupt = None
 
     def _require_writable(self) -> None:
@@ -481,6 +490,7 @@ class PrinterStore:
             "version": PRINTERS_VERSION,
             "selected_id": self._selected_id,
             "env_profiles": self._env_profiles,
+            "env_klipper_snapshot": self._env_klipper_snapshot,
             "printers": [asdict(printer) for printer in self._printers],
         })
 
@@ -556,6 +566,8 @@ class PrinterStore:
                     "editable": True,
                     "pairing_editable": True,
                     "profiles": self._pairing(printer),
+                    "klipper_snapshot": dict(printer.klipper_snapshot)
+                    if isinstance(printer.klipper_snapshot, dict) else None,
                     "created": printer.created,
                     "updated": printer.updated,
                 })
@@ -572,6 +584,8 @@ class PrinterStore:
                     "editable": False,
                     "pairing_editable": True,
                     "profiles": _pairing_shape(self._env_profiles),
+                    "klipper_snapshot": dict(self._env_klipper_snapshot)
+                    if isinstance(self._env_klipper_snapshot, dict) else None,
                     "created": None,
                     "updated": None,
                 })
@@ -690,6 +704,7 @@ class PrinterStore:
                           else normalise_profiles(profiles)),
                 ui_url=(current.ui_url if ui_url is _UNCHANGED
                         else normalise_ui_url(ui_url)),
+                klipper_snapshot=current.klipper_snapshot,
             )
             self._printers[index] = updated
             self._write()
@@ -719,6 +734,47 @@ class PrinterStore:
                 return
             self._selected_id = printer_id
             self._write()
+
+    def get_klipper_snapshot(self, printer_id: str) -> dict | None:
+        """Return the last saved Klipper snapshot for ``printer_id``, if any."""
+        with self._lock:
+            self._read()
+            if self.corrupt is not None:
+                return None
+            if printer_id == ENV_PRINTER_ID:
+                return (dict(self._env_klipper_snapshot)
+                        if isinstance(self._env_klipper_snapshot, dict) else None)
+            for printer in self._printers:
+                if printer.id == printer_id:
+                    return (dict(printer.klipper_snapshot)
+                            if isinstance(printer.klipper_snapshot, dict) else None)
+        return None
+
+    def set_klipper_snapshot(self, printer_id: str, snapshot: dict | None) -> dict | None:
+        """Persist the latest Klipper machine snapshot for a stored or env printer."""
+        stored = dict(snapshot) if isinstance(snapshot, dict) else None
+        with self._lock:
+            self._read()
+            self._require_writable()
+            if printer_id == ENV_PRINTER_ID:
+                self._env_klipper_snapshot = stored
+                self._write()
+                return dict(stored) if stored is not None else None
+            index = self._index_of(printer_id)
+            current = self._printers[index]
+            self._printers[index] = Printer(
+                id=current.id,
+                name=current.name,
+                url=current.url,
+                api_key_enc=current.api_key_enc,
+                created=current.created,
+                updated=current.updated,
+                profiles=current.profiles,
+                ui_url=current.ui_url,
+                klipper_snapshot=stored,
+            )
+            self._write()
+            return dict(stored) if stored is not None else None
 
     def set_env_pairing(self, profiles: object) -> dict[str, str | None]:
         """Store the env seed's machine/process pairing and return it as viewed.

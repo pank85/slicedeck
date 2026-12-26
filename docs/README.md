@@ -50,3 +50,4 @@ site). The one exception is the OrcaSlicer CLI's own `-17` / `251` messages, whi
 and are only recorded in this repo — that is stated where they appear.
 
 - [Pi terminal in Settings](pi-terminal.md)
+- [Klipper snapshot & just-slicer backend](klipper-and-just-slicer.md)

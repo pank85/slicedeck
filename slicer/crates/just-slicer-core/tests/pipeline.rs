@@ -123,3 +123,57 @@ fn write_gcode_empty_input_returns_zeroed_stats() {
     assert_eq!(stats.filament_cm3, 0.0);
     assert_eq!(stats.print_time_secs, 0.0);
 }
+
+#[test]
+fn fins_support_emits_open_blades_and_perforated_interface() {
+    use just_slicer_core::math::Vec2;
+    use just_slicer_core::polygon::{Poly, Region};
+    use just_slicer_core::slicer::LayerSlice;
+    use just_slicer_core::toolpath::build_toolpaths;
+    use just_slicer_core::SupportStyle;
+
+    let mut p = Profile::from_json_text(r#"{"enable_support":true,"support_style":"fins","fin_spacing":3.0}"#)
+        .expect("parse fins profile");
+    assert_eq!(p.support_style, SupportStyle::Fins);
+    p.fin_spacing = 3.0;
+
+    let rect = Region {
+        outer: Poly {
+            pts: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(10.0, 0.0),
+                Vec2::new(10.0, 10.0),
+                Vec2::new(0.0, 10.0),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    let layers = vec![LayerSlice {
+        index: 0,
+        z: 0.2,
+        thickness: 0.2,
+        regions: Vec::new(),
+    }];
+    let body = vec![vec![rect.clone()]];
+    let iface = vec![vec![rect]];
+    let tool_layers = build_toolpaths(&layers, &p, &body, &iface);
+    let support_paths: Vec<_> = tool_layers[0]
+        .paths
+        .iter()
+        .filter(|path| path.role == Role::Support)
+        .collect();
+    let iface_paths: Vec<_> = tool_layers[0]
+        .paths
+        .iter()
+        .filter(|path| path.role == Role::SupportInterface)
+        .collect();
+    assert!(!support_paths.is_empty(), "expected fin blade paths");
+    assert!(
+        support_paths.iter().all(|path| !path.closed),
+        "fin blades must be open lines, not closed box perimeters"
+    );
+    assert!(
+        iface_paths.len() > support_paths.len(),
+        "perforated interface should split each fin into multiple snap-off dashes"
+    );
+}

@@ -259,3 +259,30 @@ def test_extract_filament_and_merge_with_klipper_precedence():
     assert prof["fan_disable_first_layers"] == 3
     assert prof["pressure_advance"] == 0.04
 
+
+def test_klipper_macro_detection_and_autowire():
+    status = {
+        "configfile": {
+            "settings": {
+                "printer": {"max_velocity": 200.0},
+                "gcode_macro PRINT_START": {},
+                "gcode_macro PRINT_END": {},
+                "gcode_macro BEFORE_LAYER_CHANGE": {},
+                "gcode_macro AFTER_LAYER_CHANGE": {},
+            }
+        }
+    }
+    snap = moonraker.parse_klipper_snapshot(status, fetched_at="2026-12-26T00:00:00+00:00")
+    assert snap["start_macro"] == "PRINT_START"
+    assert snap["end_macro"] == "PRINT_END"
+    assert snap["before_layer_macro"] == "BEFORE_LAYER_CHANGE"
+    assert snap["after_layer_macro"] == "AFTER_LAYER_CHANGE"
+    assert snap["has_start_print_macro"] is True
+    assert snap["has_end_print_macro"] is True
+
+    prof = main.build_just_slicer_profile(snap, {}, (220.0, 220.0))
+    assert prof["start_gcode"] == "PRINT_START BED={bed_temp_first_layer} EXTRUDER={nozzle_temp_first_layer}"
+    assert prof["end_gcode"] == "PRINT_END"
+    assert prof["before_layer_change_gcode"] == "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
+    assert prof["after_layer_change_gcode"] == "AFTER_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
+

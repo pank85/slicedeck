@@ -18,7 +18,7 @@ pub mod zipread;
 pub use error::{Result, SlicerError};
 pub use gcode::{write_gcode, GcodeStats};
 pub use mesh::Mesh;
-pub use profile::{Flavor, InfillPattern, Profile, SeamPosition};
+pub use profile::{Flavor, InfillPattern, Profile, SeamPosition, SupportStyle};
 pub use slicer::LayerSlice;
 pub use toolpath::{Path, Role, ToolLayer};
 

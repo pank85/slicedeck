@@ -36,6 +36,20 @@ fn substitute_tokens(text: &str, profile: &Profile) -> String {
     .replace("{bed_temp}", &format!("{:.0}", profile.bed_temp))
 }
 
+fn start_gcode_owns_heating(start_gcode: &str) -> bool {
+    start_gcode.lines().any(|line| {
+        let cmd = line.split(';').next().unwrap_or("").trim();
+        let head = cmd.split_whitespace().next().unwrap_or("");
+        head.eq_ignore_ascii_case("PRINT_START") || head.eq_ignore_ascii_case("START_PRINT")
+    })
+}
+
+fn substitute_layer_tokens(text: &str, profile: &Profile, layer_num: usize, layer_z: f64) -> String {
+    substitute_tokens(text, profile)
+        .replace("{layer_num}", &layer_num.to_string())
+        .replace("{layer_z}", &format!("{layer_z:.3}"))
+}
+
 fn effective_fan_percent(layer_index: usize, path_fan: Option<f64>, profile: &Profile) -> f64 {
     if (layer_index as u64) < u64::from(profile.fan_disable_first_layers) {
         return 0.0;
@@ -131,11 +145,13 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
     let mut current_fan: f64 = 0.0;
     let mut last_role: Option<Role> = None;
 
-    // Temperatures: set then wait, first-layer values.
-    body.push_str(&format!("M140 S{:.0}\n", profile.bed_temp_first_layer));
-    body.push_str(&format!("M104 S{:.0}\n", profile.nozzle_temp_first_layer));
-    body.push_str(&format!("M190 S{:.0}\n", profile.bed_temp_first_layer));
-    body.push_str(&format!("M109 S{:.0}\n", profile.nozzle_temp_first_layer));
+    // Temperatures: set then wait, first-layer values (skipped when PRINT_START/START_PRINT owns heating).
+    if !start_gcode_owns_heating(&profile.start_gcode) {
+        body.push_str(&format!("M140 S{:.0}\n", profile.bed_temp_first_layer));
+        body.push_str(&format!("M104 S{:.0}\n", profile.nozzle_temp_first_layer));
+        body.push_str(&format!("M190 S{:.0}\n", profile.bed_temp_first_layer));
+        body.push_str(&format!("M109 S{:.0}\n", profile.nozzle_temp_first_layer));
+    }
 
     // Start G-code (verbatim apart from token substitution).
     if !profile.start_gcode.is_empty() {
@@ -167,6 +183,12 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
         if layer.index == 1 {
             body.push_str(&format!("M140 S{:.0}\n", profile.bed_temp));
             body.push_str(&format!("M104 S{:.0}\n", profile.nozzle_temp));
+        }
+        if !profile.before_layer_change_gcode.is_empty() {
+            for line in profile.before_layer_change_gcode.lines() {
+                body.push_str(&substitute_layer_tokens(line, profile, layer.index, layer.z));
+                body.push('\n');
+            }
         }
         body.push_str(";LAYER_CHANGE\n");
         body.push_str(&format!(";Z:{:.3}\n", layer.z));
@@ -218,6 +240,12 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 }
             }
             current_z = Some(layer.z);
+        }
+        if !profile.after_layer_change_gcode.is_empty() {
+            for line in profile.after_layer_change_gcode.lines() {
+                body.push_str(&substitute_layer_tokens(line, profile, layer.index, layer.z));
+                body.push('\n');
+            }
         }
 
         for (path_idx, path) in layer.paths.iter().enumerate() {
@@ -666,6 +694,28 @@ mod tests {
         for line in p.end_gcode.lines() {
             assert!(gcode.contains(line), "end line missing: {}", line);
         }
+    }
+
+    #[test]
+    fn g_klipper_macros_skip_heat_and_fire_layer_hooks() {
+        let mut p = Profile::default();
+        p.start_gcode = "PRINT_START BED={bed_temp_first_layer} EXTRUDER={nozzle_temp_first_layer}".into();
+        p.end_gcode = "PRINT_END".into();
+        p.before_layer_change_gcode = "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}".into();
+        p.after_layer_change_gcode = "AFTER_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}".into();
+        let layers = vec![ToolLayer {
+            index: 0,
+            z: 0.28,
+            thickness: 0.28,
+            paths: Vec::new(),
+        }];
+        let (gcode, _) = write_gcode(&layers, &p);
+        assert!(!gcode.contains("M190 S"), "PRINT_START must skip built-in M190");
+        assert!(!gcode.contains("M109 S"), "PRINT_START must skip built-in M109");
+        assert!(gcode.contains("PRINT_START BED=65 EXTRUDER=215"));
+        assert!(gcode.contains("BEFORE_LAYER_CHANGE LAYER=0 HEIGHT=0.280"));
+        assert!(gcode.contains("AFTER_LAYER_CHANGE LAYER=0 HEIGHT=0.280"));
+        assert!(gcode.trim_end().ends_with("PRINT_END"));
     }
 }
 

@@ -27,6 +27,12 @@ pub enum SeamPosition {
     Nearest,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum SupportStyle {
+    Grid,
+    Fins,
+}
+
 #[derive(Debug, Clone)]
 pub struct Profile {
     // machine
@@ -37,6 +43,8 @@ pub struct Profile {
     pub flavor: Flavor,
     pub start_gcode: String,
     pub end_gcode: String,
+    pub before_layer_change_gcode: String,
+    pub after_layer_change_gcode: String,
     // filament
     pub filament_diameter: f64,
     pub filament_density: f64,
@@ -95,6 +103,8 @@ pub struct Profile {
     pub support_interface_layers: u32,
     pub support_interface_density: f64,
     pub support_xy_distance: f64,
+    pub support_style: SupportStyle,
+    pub fin_spacing: f64,
     // brim / skirt / adhesion
     pub brim_width: f64,
     pub brim_loops: u32,
@@ -127,6 +137,8 @@ impl Default for Profile {
             flavor: Flavor::Klipper,
             start_gcode: "G28\nG1 Z5 F3000".into(),
             end_gcode: "M400\nG1 E-4 F2700\nG91\nG1 Z10\nG90\nM104 S0\nM140 S0\nM107\nM84".into(),
+            before_layer_change_gcode: String::new(),
+            after_layer_change_gcode: String::new(),
             filament_diameter: 1.75,
             filament_density: 1.24,
             flow_ratio: 1.0,
@@ -177,6 +189,8 @@ impl Default for Profile {
             support_interface_layers: 2,
             support_interface_density: 0.6,
             support_xy_distance: 0.35,
+            support_style: SupportStyle::Grid,
+            fin_spacing: 3.0,
             brim_width: 0.0,
             brim_loops: 0,
             skirt_loops: 1,
@@ -224,6 +238,8 @@ impl Profile {
         };
         p.start_gcode = s(&j, "start_gcode", &p.start_gcode.clone());
         p.end_gcode = s(&j, "end_gcode", &p.end_gcode.clone());
+        p.before_layer_change_gcode = s(&j, "before_layer_change_gcode", &p.before_layer_change_gcode.clone());
+        p.after_layer_change_gcode = s(&j, "after_layer_change_gcode", &p.after_layer_change_gcode.clone());
         p.filament_diameter = f(&j, "filament_diameter", p.filament_diameter);
         p.filament_density = f(&j, "filament_density", p.filament_density);
         p.flow_ratio = f(&j, "flow_ratio", p.flow_ratio);
@@ -285,6 +301,11 @@ impl Profile {
         p.support_interface_layers = u(&j, "support_interface_layers", p.support_interface_layers);
         p.support_interface_density = f(&j, "support_interface_density", p.support_interface_density).clamp(0.0, 1.0);
         p.support_xy_distance = f(&j, "support_xy_distance", p.support_xy_distance);
+        p.support_style = match s(&j, "support_style", "grid").to_ascii_lowercase().as_str() {
+            "fins" => SupportStyle::Fins,
+            _ => SupportStyle::Grid,
+        };
+        p.fin_spacing = f(&j, "fin_spacing", p.fin_spacing).max(0.8);
         p.brim_width = f(&j, "brim_width", p.brim_width);
         p.brim_loops = u(&j, "brim_loops", p.brim_loops);
         p.skirt_loops = u(&j, "skirt_loops", p.skirt_loops);

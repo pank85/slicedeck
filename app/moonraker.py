@@ -410,11 +410,32 @@ def parse_klipper_snapshot(
     if pressure_advance is None:
         pressure_advance = _nonneg_float(extruder_cfg.get("pressure_advance"))
 
+    start_macro = (
+        "PRINT_START"
+        if "gcode_macro print_start" in settings
+        else ("START_PRINT" if "gcode_macro start_print" in settings else None)
+    )
+    end_macro = (
+        "PRINT_END"
+        if "gcode_macro print_end" in settings
+        else ("END_PRINT" if "gcode_macro end_print" in settings else None)
+    )
+    before_layer_macro = (
+        "BEFORE_LAYER_CHANGE" if "gcode_macro before_layer_change" in settings else None
+    )
+    after_layer_macro = (
+        "AFTER_LAYER_CHANGE" if "gcode_macro after_layer_change" in settings else None
+    )
+
     stamp = fetched_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
     snapshot: dict[str, Any] = {
         "fetched_at": stamp,
-        "has_start_print_macro": "gcode_macro start_print" in settings,
-        "has_end_print_macro": "gcode_macro end_print" in settings,
+        "has_start_print_macro": start_macro is not None,
+        "has_end_print_macro": end_macro is not None,
+        "start_macro": start_macro,
+        "end_macro": end_macro,
+        "before_layer_macro": before_layer_macro,
+        "after_layer_macro": after_layer_macro,
     }
     kinematics = printer_cfg.get("kinematics")
     if isinstance(kinematics, str) and kinematics.strip():

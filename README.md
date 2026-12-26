@@ -15,8 +15,13 @@ system, shared filesystem with the printer, or software to install on the printe
 > container and data identifiers retain that name for compatibility.
 
 ```
-browser ──upload──► SliceDeck ──OrcaSlicer CLI──► plate_1.gcode ──HTTP──► Moonraker ──► printer
+browser ──upload──► SliceDeck ──OrcaSlicer / just-slicer──► plate_1.gcode ──HTTP──► Moonraker ──► printer
 ```
+
+## Documentation index
+
+- [docs/klipper-and-just-slicer.md](docs/klipper-and-just-slicer.md) — Klipper snapshot, auto-detected macros (`PRINT_START`, `PRINT_END`, `BEFORE_LAYER_CHANGE`, `AFTER_LAYER_CHANGE`), `just-slicer` override, 3MF & filament mapping
+- [docs/README.md](docs/README.md) — full documentation index (architecture, API, config, presets, troubleshooting)
 
 ## Features at a glance
 

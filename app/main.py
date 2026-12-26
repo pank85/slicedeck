@@ -1017,6 +1017,31 @@ def build_just_slicer_profile(
             profile["wall_loops"] = max(1, int(opts["wall_loops"]))
         except (TypeError, ValueError):
             pass
+    if opts.get("support_style") in ("grid", "fins"):
+        profile["support_style"] = opts["support_style"]
+    elif opts.get("support_fins"):
+        profile["enable_support"] = True
+        profile["support_style"] = "fins"
+
+    # Auto-wire Klipper lifecycle macros when detected (no slicer options needed).
+    start_macro = snap.get("start_macro")
+    if isinstance(start_macro, str) and start_macro:
+        profile["start_gcode"] = (
+            f"{start_macro} BED={{bed_temp_first_layer}} EXTRUDER={{nozzle_temp_first_layer}}"
+        )
+    end_macro = snap.get("end_macro")
+    if isinstance(end_macro, str) and end_macro:
+        profile["end_gcode"] = end_macro
+    before_layer = snap.get("before_layer_macro")
+    if isinstance(before_layer, str) and before_layer:
+        profile["before_layer_change_gcode"] = (
+            f"{before_layer} LAYER={{layer_num}} HEIGHT={{layer_z}}"
+        )
+    after_layer = snap.get("after_layer_macro")
+    if isinstance(after_layer, str) and after_layer:
+        profile["after_layer_change_gcode"] = (
+            f"{after_layer} LAYER={{layer_num}} HEIGHT={{layer_z}}"
+        )
     return profile
 
 
@@ -1060,8 +1085,11 @@ def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
             fil_settings = extract_just_slicer_filament(fil_preset)
         except Exception:
             fil_settings = {}
+    effective_opts = dict(options) if isinstance(options, dict) else {}
+    if job.get("support_fins") and "support_style" not in effective_opts:
+        effective_opts["support_fins"] = True
     profile_data = build_just_slicer_profile(
-        snapshot, options, CONFIG.bed_size, tmf_settings, fil_settings
+        snapshot, effective_opts, CONFIG.bed_size, tmf_settings, fil_settings
     )
     profile_path = d / "just_slicer_profile.json"
     profile_path.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")

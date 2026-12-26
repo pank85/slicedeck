@@ -1,6 +1,6 @@
 use crate::math::Vec2;
 use crate::polygon::{clip_line, distance_to_regions, offset_poly, point_in_regions, Poly, Region};
-use crate::profile::{InfillPattern, Profile, SeamPosition};
+use crate::profile::{InfillPattern, Profile, SeamPosition, SupportStyle};
 use crate::slicer::LayerSlice;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +281,44 @@ fn concentric_infill(regions: &[Region], spacing: f64, width: f64, speed: f64) -
     paths
 }
 
+fn perforate_paths(src: &[Path], dash_mm: f64, gap_mm: f64) -> Vec<Path> {
+    let mut out = Vec::new();
+    let step = (dash_mm + gap_mm).max(0.5);
+    for p in src {
+        if p.pts.len() < 2 {
+            continue;
+        }
+        let a = p.pts[0];
+        let b = p.pts[p.pts.len() - 1];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 0.2 {
+            continue;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+        let mut t = 0.0;
+        while t < len {
+            let t_end = (t + dash_mm).min(len);
+            if t_end - t >= 0.2 {
+                out.push(path(
+                    p.role.clone(),
+                    vec![
+                        Vec2::new(a.x + ux * t, a.y + uy * t),
+                        Vec2::new(a.x + ux * t_end, a.y + uy * t_end),
+                    ],
+                    false,
+                    p.width,
+                    p.speed,
+                ));
+            }
+            t += step;
+        }
+    }
+    out
+}
+
 pub fn build_toolpaths(
     layers: &[LayerSlice],
     p: &Profile,
@@ -333,33 +371,64 @@ pub fn build_toolpaths(
         }
 
         // supports
-        if let Some(regs) = support_body.get(idx) {
-            for r in regs {
-                if let Some(off) = offset_poly(&r.outer, -p.support_line_width / 2.0) {
-                    paths.push(path(Role::Support, off.pts, true, p.support_line_width, p.speed_support));
-                }
-                if p.support_density > 0.0 {
-                    let spacing = p.support_line_width / p.support_density;
-                    let ang = if idx % 2 == 0 { 0.0 } else { 90.0 };
-                    let inner: Vec<Region> = inner_region(r, p.support_line_width / 2.0)
-                        .into_iter()
-                        .collect();
-                    paths.extend(scan_infill(&inner, spacing, ang, Role::Support, p.support_line_width, p.speed_support));
+        if p.support_style == SupportStyle::Fins {
+            let spacing = p.fin_spacing.max(p.support_line_width * 2.0);
+            if let Some(regs) = support_body.get(idx) {
+                for r in regs {
+                    // Thin vertical fin blades aligned across every layer (no blocky box).
+                    paths.extend(scan_infill(
+                        std::slice::from_ref(r),
+                        spacing,
+                        0.0,
+                        Role::Support,
+                        p.support_line_width,
+                        p.speed_support,
+                    ));
                 }
             }
-        }
-        if let Some(regs) = support_interface.get(idx) {
-            for r in regs {
-                let spacing = (p.support_line_width / p.support_interface_density.max(0.05)).max(p.support_line_width);
-                let ang = if idx % 2 == 0 { 90.0 } else { 0.0 };
-                paths.extend(scan_infill(
-                    std::slice::from_ref(r),
-                    spacing,
-                    ang,
-                    Role::SupportInterface,
-                    p.support_line_width,
-                    p.speed_support,
-                ));
+            if let Some(regs) = support_interface.get(idx) {
+                for r in regs {
+                    // Perforated snap-off contact dashes along each fin top edge.
+                    let raw = scan_infill(
+                        std::slice::from_ref(r),
+                        spacing,
+                        0.0,
+                        Role::SupportInterface,
+                        p.support_line_width,
+                        p.speed_support,
+                    );
+                    paths.extend(perforate_paths(&raw, 1.6, 1.2));
+                }
+            }
+        } else {
+            if let Some(regs) = support_body.get(idx) {
+                for r in regs {
+                    if let Some(off) = offset_poly(&r.outer, -p.support_line_width / 2.0) {
+                        paths.push(path(Role::Support, off.pts, true, p.support_line_width, p.speed_support));
+                    }
+                    if p.support_density > 0.0 {
+                        let spacing = p.support_line_width / p.support_density;
+                        let ang = if idx % 2 == 0 { 0.0 } else { 90.0 };
+                        let inner: Vec<Region> = inner_region(r, p.support_line_width / 2.0)
+                            .into_iter()
+                            .collect();
+                        paths.extend(scan_infill(&inner, spacing, ang, Role::Support, p.support_line_width, p.speed_support));
+                    }
+                }
+            }
+            if let Some(regs) = support_interface.get(idx) {
+                for r in regs {
+                    let spacing = (p.support_line_width / p.support_interface_density.max(0.05)).max(p.support_line_width);
+                    let ang = if idx % 2 == 0 { 90.0 } else { 0.0 };
+                    paths.extend(scan_infill(
+                        std::slice::from_ref(r),
+                        spacing,
+                        ang,
+                        Role::SupportInterface,
+                        p.support_line_width,
+                        p.speed_support,
+                    ));
+                }
             }
         }
 

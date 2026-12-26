@@ -129,6 +129,33 @@ fn compute_effective_speeds(layers: &[ToolLayer], profile: &Profile) -> Vec<Vec<
     out
 }
 
+fn footprint_bbox(layers: &[ToolLayer]) -> Option<(f64, f64, f64, f64)> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for layer in layers {
+        for path in &layer.paths {
+            if path.role == Role::Skirt {
+                continue;
+            }
+            for pt in &path.pts {
+                if pt.x.is_finite() && pt.y.is_finite() {
+                    min_x = min_x.min(pt.x);
+                    min_y = min_y.min(pt.y);
+                    max_x = max_x.max(pt.x);
+                    max_y = max_y.max(pt.y);
+                }
+            }
+        }
+    }
+    if min_x.is_finite() && max_x >= min_x && max_y >= min_y {
+        Some((min_x, min_y, max_x, max_y))
+    } else {
+        None
+    }
+}
+
 pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeStats) {
     let filament_area = PI * (profile.filament_diameter / 2.0) * (profile.filament_diameter / 2.0);
     let effective_speeds = compute_effective_speeds(layers, profile);
@@ -144,6 +171,18 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
     let mut hop_pending = false;
     let mut current_fan: f64 = 0.0;
     let mut last_role: Option<Role> = None;
+
+    // Klipper adaptive bed mesh / exclude_object: define printed footprint BEFORE start_gcode
+    // so PRINT_START (BED_MESH_CALIBRATE ADAPTIVE=1 / KAMP) probes only around the object.
+    if profile.flavor == Flavor::Klipper {
+        if let Some((min_x, min_y, max_x, max_y)) = footprint_bbox(layers) {
+            let cx = (min_x + max_x) * 0.5;
+            let cy = (min_y + max_y) * 0.5;
+            body.push_str(&format!(
+                "EXCLUDE_OBJECT_DEFINE NAME=model CENTER={cx:.3},{cy:.3} POLYGON=[[{min_x:.3},{min_y:.3}],[{max_x:.3},{min_y:.3}],[{max_x:.3},{max_y:.3}],[{min_x:.3},{max_y:.3}]]\n"
+            ));
+        }
+    }
 
     // Temperatures: set then wait, first-layer values (skipped when PRINT_START/START_PRINT owns heating).
     if !start_gcode_owns_heating(&profile.start_gcode) {
@@ -716,6 +755,37 @@ mod tests {
         assert!(gcode.contains("BEFORE_LAYER_CHANGE LAYER=0 HEIGHT=0.280"));
         assert!(gcode.contains("AFTER_LAYER_CHANGE LAYER=0 HEIGHT=0.280"));
         assert!(gcode.trim_end().ends_with("PRINT_END"));
+    }
+
+    #[test]
+    fn h_klipper_emits_exclude_object_define_before_start() {
+        let mut p = Profile::default();
+        p.start_gcode = "PRINT_START BED={bed_temp_first_layer} EXTRUDER={nozzle_temp_first_layer}".into();
+        let layers = vec![ToolLayer {
+            index: 0,
+            z: 0.28,
+            thickness: 0.28,
+            paths: vec![Path {
+                role: Role::OuterWall,
+                pts: vec![
+                    crate::math::Vec2::new(100.0, 90.0),
+                    crate::math::Vec2::new(140.0, 90.0),
+                    crate::math::Vec2::new(140.0, 150.0),
+                    crate::math::Vec2::new(100.0, 150.0),
+                ],
+                closed: true,
+                width: 0.42,
+                speed: 40.0,
+                flow: 1.0,
+                fan: None,
+            }],
+        }];
+        let (gcode, _) = write_gcode(&layers, &p);
+        let def_pos = gcode
+            .find("EXCLUDE_OBJECT_DEFINE NAME=model CENTER=120.000,120.000 POLYGON=[[100.000,90.000],[140.000,90.000],[140.000,150.000],[100.000,150.000]]")
+            .expect("missing EXCLUDE_OBJECT_DEFINE");
+        let start_pos = gcode.find("PRINT_START").expect("missing PRINT_START");
+        assert!(def_pos < start_pos, "EXCLUDE_OBJECT_DEFINE must precede PRINT_START");
     }
 }
 

@@ -1483,6 +1483,14 @@ input[type=checkbox]{
                 <option value="yes">Yes</option>
               </select>
             </div>
+            <div class="field">
+              <label for="optSlicerBackend">Slicer</label>
+              <select id="optSlicerBackend">
+                <option value="">Default</option>
+                <option value="orca">OrcaSlicer</option>
+                <option value="just-slicer">just-slicer</option>
+              </select>
+            </div>
             <p class="hint" id="fitHint">Shrink to fit scales the model by one uniform factor to fit the selected printer's bed; it also orients it. Auto-orient alone is safe for a model that already fits. Support fins cannot shrink or auto-orient.</p>
           </div>
           <div class="field">
@@ -1583,6 +1591,17 @@ input[type=checkbox]{
     <h1 id="presetsTitle" tabindex="-1">Presets</h1>
     <p class="view-sub">Machine and process presets available to the slicer.</p>
     <p class="meta">Edit the basic settings of a machine and its process presets. Supports and brim are set on the dashboard profile card, not here.</p>
+    <section class="card" aria-labelledby="slicerSettingTitle">
+      <h2 id="slicerSettingTitle">Default slicer</h2>
+      <div class="field">
+        <label for="defaultSlicerSelect">Slicer backend</label>
+        <select id="defaultSlicerSelect">
+          <option value="orca">OrcaSlicer</option>
+          <option value="just-slicer">just-slicer (Klipper snapshot)</option>
+        </select>
+      </div>
+      <p class="hint" id="defaultSlicerHint">Can be overridden per upload in Print options.</p>
+    </section>
     <section class="card" aria-labelledby="machineCardTitle">
       <h2 id="machineCardTitle">Machine</h2>
       <div class="acts">
@@ -2244,6 +2263,8 @@ async function upload(file) {
   fd.append("file", file);
   const name = ($("#outputName").value || "").trim();
   if (name) fd.append("output_name", name);
+  const slicerOverride = ($("#optSlicerBackend")?.value || "").trim();
+  if (slicerOverride) fd.append("slicer_backend", slicerOverride);
   toast(`Uploading: ${file.name}`);
   setUploadProgress(0, file.size);
   try {
@@ -3559,6 +3580,8 @@ function setPrintOptions(job) {
   if (optOrient) optOrient.value = opts.auto_orient !== false ? "yes" : "no";
   const optShrink = $("#optShrinkFit");
   if (optShrink) optShrink.value = opts.shrink_to_fit ? "yes" : "no";
+  const optSlicer = $("#optSlicerBackend");
+  if (optSlicer) optSlicer.value = job.slicer_backend || "";
 
   const cb = $("#supportFins");
   if (cb) {
@@ -3673,6 +3696,7 @@ async function slicePrintOptions() {
         revision: isPreviewOpen && previewJob ? previewJob.revision : job.revision,
         options,
         pending_support_fins: fins,
+        slicer_backend: ($("#optSlicerBackend")?.value || "") || null,
       };
       if (isPreviewOpen) {
         const profile = {
@@ -4371,6 +4395,38 @@ async function loadFilament(rel) {
     presetDirty = false;
     renderPresetForm($("#filamentForm"), j);
   };
+}
+
+async function loadSlicerSetting() {
+  const sel = $("#defaultSlicerSelect");
+  if (!sel) return;
+  try {
+    const r = await fetch("/api/settings/slicer");
+    if (!r.ok) return;
+    const data = await r.json();
+    sel.value = data.slicer_backend || "orca";
+    const hint = $("#defaultSlicerHint");
+    if (hint) hint.textContent = `Environment fallback: ${data.env_default || "orca"}. Can be overridden per slice in Print options.`;
+  } catch { /* ignore */ }
+}
+
+const _defaultSlicerEl = $("#defaultSlicerSelect");
+if (_defaultSlicerEl) {
+  loadSlicerSetting();
+  _defaultSlicerEl.addEventListener("change", async () => {
+    try {
+      const r = await fetch("/api/settings/slicer", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slicer_backend: _defaultSlicerEl.value }),
+      });
+      const j = await r.json();
+      if (!r.ok) { toast(j.detail || r.statusText, 5000); return; }
+      toast(`Default slicer: ${j.slicer_backend}`);
+    } catch (err) {
+      toast(`Failed to save slicer setting: ${err}`, 5000);
+    }
+  });
 }
 
 </script>

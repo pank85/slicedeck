@@ -1,6 +1,7 @@
-//! Minimal 3MF reader: extracts triangle meshes from 3D/3dmodel.model.
-//! Supports multiple objects and build items; component transforms are applied
-//! with the 3MF row-vector convention. External model references are rejected.
+//! 3MF reader: extracts triangle meshes from 3D/3dmodel.model and referenced
+//! sub-model files (`p:path="..."` on `<component>` elements, used by Bambu /
+//! Orca / MakerWorld 3MFs). Supports multiple objects, build items, and
+//! row-vector affine transforms on both `<component>` and `<item>`.
 
 use crate::error::{Result, SlicerError};
 use crate::math::Vec3;
@@ -8,8 +9,10 @@ use crate::mesh::Mesh;
 use crate::zipread;
 use std::collections::BTreeMap;
 
+const IDENTITY: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
 fn attr(tag: &str, key: &str) -> Option<String> {
-    // find key="value" or key='value' inside a tag string
+    // find key="value" or key='value' inside a tag string (handles optional prefix like p:path=)
     let pat = format!("{key}=");
     let start = tag.find(&pat)? + pat.len();
     let rest = &tag[start..];
@@ -25,22 +28,50 @@ fn attr_f64(tag: &str, key: &str) -> Option<f64> {
     attr(tag, key)?.parse::<f64>().ok()
 }
 
+fn parse_transform(tag: &str) -> [f64; 12] {
+    let mut m = IDENTITY;
+    if let Some(ts) = attr(tag, "transform") {
+        for (i, n) in ts.split_whitespace().enumerate().take(12) {
+            m[i] = n.parse::<f64>().unwrap_or(m[i]);
+        }
+    }
+    m
+}
+
+fn normalize_zip_path(raw: &str) -> String {
+    raw.trim().replace('\\', "/").trim_start_matches('/').to_string()
+}
+
+struct ComponentRef {
+    path: Option<String>,
+    object_id: String,
+    transform: [f64; 12],
+}
+
 struct ObjectMesh {
     verts: Vec<Vec3>,
     tris: Vec<[usize; 3]>,
-    components: Vec<(String, [f64; 12])>,
+    components: Vec<ComponentRef>,
 }
 
-fn parse_model(xml: &str) -> Result<(BTreeMap<String, ObjectMesh>, Vec<String>)> {
+struct BuildItem {
+    object_id: String,
+    transform: [f64; 12],
+}
+
+fn parse_model(xml: &str) -> (BTreeMap<String, ObjectMesh>, Vec<BuildItem>) {
     let mut objects: BTreeMap<String, ObjectMesh> = BTreeMap::new();
-    let mut items: Vec<String> = Vec::new();
+    let mut items: Vec<BuildItem> = Vec::new();
     // build items
     let mut rest = xml;
     while let Some(p) = rest.find("<item") {
         let tag_end = rest[p..].find('>').map(|e| p + e).unwrap_or(rest.len());
         let tag = &rest[p..tag_end];
         if let Some(id) = attr(tag, "objectid") {
-            items.push(id);
+            items.push(BuildItem {
+                object_id: id,
+                transform: parse_transform(tag),
+            });
         }
         rest = &rest[tag_end..];
     }
@@ -61,12 +92,18 @@ fn parse_model(xml: &str) -> Result<(BTreeMap<String, ObjectMesh>, Vec<String>)>
             .map(|e| tag_end + e)
             .unwrap_or(rest.len());
         let body = &rest[tag_end..obj_end];
-        let mut om = ObjectMesh { verts: Vec::new(), tris: Vec::new(), components: Vec::new() };
+        let mut om = ObjectMesh {
+            verts: Vec::new(),
+            tris: Vec::new(),
+            components: Vec::new(),
+        };
         let mut vr = body;
         while let Some(p) = vr.find("<vertex") {
             let te = vr[p..].find('>').map(|e| p + e).unwrap_or(vr.len());
             let t = &vr[p..te];
-            if let (Some(x), Some(y), Some(z)) = (attr_f64(t, "x"), attr_f64(t, "y"), attr_f64(t, "z")) {
+            if let (Some(x), Some(y), Some(z)) =
+                (attr_f64(t, "x"), attr_f64(t, "y"), attr_f64(t, "z"))
+            {
                 om.verts.push(Vec3::new(x, y, z));
             }
             vr = &vr[te..];
@@ -86,23 +123,21 @@ fn parse_model(xml: &str) -> Result<(BTreeMap<String, ObjectMesh>, Vec<String>)>
             let te = cr[p..].find('>').map(|e| p + e).unwrap_or(cr.len());
             let t = &cr[p..te];
             if let Some(cid) = attr(t, "objectid") {
-                let mut m = [0.0f64; 12];
-                m[0] = 1.0;
-                m[4] = 1.0;
-                m[8] = 1.0;
-                if let Some(ts) = attr(t, "transform") {
-                    for (i, n) in ts.split_whitespace().enumerate().take(12) {
-                        m[i] = n.parse::<f64>().unwrap_or(m[i]);
-                    }
-                }
-                om.components.push((cid, m));
+                let path = attr(t, "path")
+                    .map(|s| normalize_zip_path(&s))
+                    .filter(|s| !s.is_empty());
+                om.components.push(ComponentRef {
+                    path,
+                    object_id: cid,
+                    transform: parse_transform(t),
+                });
             }
             cr = &cr[te..];
         }
         objects.insert(id, om);
         rest = &rest[obj_end..];
     }
-    Ok((objects, items))
+    (objects, items)
 }
 
 fn apply_transform(p: Vec3, m: &[f64; 12]) -> Vec3 {
@@ -115,33 +150,74 @@ fn apply_transform(p: Vec3, m: &[f64; 12]) -> Vec3 {
 }
 
 fn expand(
+    model_path: &str,
     id: &str,
-    objects: &BTreeMap<String, ObjectMesh>,
+    data: &[u8],
+    cache: &mut BTreeMap<String, BTreeMap<String, ObjectMesh>>,
     depth: usize,
     out: &mut Mesh,
 ) -> Result<()> {
     if depth > 8 {
         return Err(SlicerError::Parse("3MF component nesting too deep".into()));
     }
-    let om = objects
-        .get(id)
-        .ok_or_else(|| SlicerError::Parse(format!("3MF object '{id}' missing")))?;
-    for t in &om.tris {
-        if t.iter().all(|&i| i < om.verts.len()) {
-            out.triangles
-                .push([om.verts[t[0]], om.verts[t[1]], om.verts[t[2]]]);
+    if !cache.contains_key(model_path) {
+        let bytes = zipread::read_entry(data, model_path)?;
+        let xml = String::from_utf8_lossy(&bytes);
+        let (objects, _) = parse_model(&xml);
+        cache.insert(model_path.to_string(), objects);
+    }
+    let (tris, verts, components) = {
+        let objects = cache.get(model_path).expect("inserted above");
+        let om = objects
+            .get(id)
+            .ok_or_else(|| SlicerError::Parse(format!("3MF object '{id}' missing in '{model_path}'")))?;
+        let comp_tuples: Vec<(String, String, [f64; 12])> = om
+            .components
+            .iter()
+            .map(|c| {
+                (
+                    c.path.clone().unwrap_or_else(|| model_path.to_string()),
+                    c.object_id.clone(),
+                    c.transform,
+                )
+            })
+            .collect();
+        (om.tris.clone(), om.verts.clone(), comp_tuples)
+    };
+    for t in &tris {
+        if t.iter().all(|&i| i < verts.len()) {
+            out.triangles.push([verts[t[0]], verts[t[1]], verts[t[2]]]);
         }
     }
-    for (cid, m) in &om.components {
+    for (target_path, cid, m) in components {
         let mut sub = Mesh::new(out.name.clone());
-        expand(cid, objects, depth + 1, &mut sub)?;
+        expand(&target_path, &cid, data, cache, depth + 1, &mut sub)?;
         for t in sub.triangles {
             out.triangles.push([
-                apply_transform(t[0], m),
-                apply_transform(t[1], m),
-                apply_transform(t[2], m),
+                apply_transform(t[0], &m),
+                apply_transform(t[1], &m),
+                apply_transform(t[2], &m),
             ]);
         }
+    }
+    Ok(())
+}
+
+fn expand_item(
+    root_path: &str,
+    item: &BuildItem,
+    data: &[u8],
+    cache: &mut BTreeMap<String, BTreeMap<String, ObjectMesh>>,
+    out: &mut Mesh,
+) -> Result<()> {
+    let mut sub = Mesh::new(out.name.clone());
+    expand(root_path, &item.object_id, data, cache, 0, &mut sub)?;
+    for t in sub.triangles {
+        out.triangles.push([
+            apply_transform(t[0], &item.transform),
+            apply_transform(t[1], &item.transform),
+            apply_transform(t[2], &item.transform),
+        ]);
     }
     Ok(())
 }
@@ -152,30 +228,35 @@ pub fn load_3mf(data: &[u8], name: String) -> Result<Mesh> {
 
 /// `plate`: 1-based build-item index; `None` merges every build item.
 pub fn load_3mf_plate(data: &[u8], name: String, plate: Option<usize>) -> Result<Mesh> {
-    let model = zipread::read_entry(data, "3D/3dmodel.model")
-        .or_else(|_| zipread::read_entry(data, "3D/Mesh/3dmesh.model"))?;
+    let (root_path, model) = match zipread::read_entry(data, "3D/3dmodel.model") {
+        Ok(bytes) => ("3D/3dmodel.model", bytes),
+        Err(_) => (
+            "3D/Mesh/3dmesh.model",
+            zipread::read_entry(data, "3D/Mesh/3dmesh.model")?,
+        ),
+    };
     let xml = String::from_utf8_lossy(&model).to_string();
-    if xml.contains("path=\"") && xml.contains("<component") && xml.contains("/3D/") {
-        // components referencing other model files need multi-file resolution
-        // single-file packages (the common case) still parse below
-    }
-    let (objects, items) = parse_model(&xml)?;
+    let (objects, items) = parse_model(&xml);
+    let mut cache: BTreeMap<String, BTreeMap<String, ObjectMesh>> = BTreeMap::new();
+    let object_ids: Vec<String> = objects.keys().cloned().collect();
+    cache.insert(root_path.to_string(), objects);
+
     let mut mesh = Mesh::new(name);
     match plate {
         Some(n) => {
-            let id = items
+            let item = items
                 .get(n - 1)
                 .ok_or_else(|| SlicerError::Parse(format!("3MF has no plate/item {n}")))?;
-            expand(id, &objects, 0, &mut mesh)?;
+            expand_item(root_path, item, data, &mut cache, &mut mesh)?;
         }
         None => {
             if items.is_empty() {
-                for id in objects.keys() {
-                    expand(id, &objects, 0, &mut mesh)?;
+                for id in &object_ids {
+                    expand(root_path, id, data, &mut cache, 0, &mut mesh)?;
                 }
             } else {
-                for id in &items {
-                    expand(id, &objects, 0, &mut mesh)?;
+                for item in &items {
+                    expand_item(root_path, item, data, &mut cache, &mut mesh)?;
                 }
             }
         }
@@ -189,6 +270,72 @@ pub fn load_3mf_plate(data: &[u8], name: String, plate: Option<usize>) -> Result
 pub fn count_items(data: &[u8]) -> Result<usize> {
     let model = zipread::read_entry(data, "3D/3dmodel.model")?;
     let xml = String::from_utf8_lossy(&model).to_string();
-    let (_, items) = parse_model(&xml)?;
+    let (_, items) = parse_model(&xml);
     Ok(items.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, body) in entries {
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes()); // version
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // method = store
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(body);
+        }
+        out
+    }
+
+    #[test]
+    fn loads_multifile_component_with_item_transform() {
+        let root = br#"<model>
+  <resources>
+    <object id="2">
+      <components>
+        <component p:path="/3D/Objects/object_1.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 10 0 0"/>
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 5 0"/>
+  </build>
+</model>"#;
+        let sub = br#"<model>
+  <resources>
+    <object id="1">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="1" y="0" z="0"/>
+          <vertex x="0" y="1" z="0"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>"#;
+        let archive = stored_zip(&[
+            ("3D/3dmodel.model", root),
+            ("3D/Objects/object_1.model", sub),
+        ]);
+        let mesh = load_3mf(&archive, "test".into()).expect("load multi-file 3mf");
+        assert_eq!(mesh.triangles.len(), 1);
+        assert_eq!(mesh.triangles[0][0], Vec3::new(10.0, 5.0, 0.0));
+        assert_eq!(mesh.triangles[0][1], Vec3::new(11.0, 5.0, 0.0));
+        assert_eq!(mesh.triangles[0][2], Vec3::new(10.0, 6.0, 0.0));
+    }
 }

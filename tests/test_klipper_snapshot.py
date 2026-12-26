@@ -134,3 +134,128 @@ def test_config_slicer_backend_validation():
     assert str(cfg.just_slicer_bin) == "/bin/js"
     with pytest.raises(config.ConfigError, match="SLICER_BACKEND"):
         config.load_config({**base, "SLICER_BACKEND": "cura"})
+
+
+def test_read_print_settings_extracts_safe_keys_only():
+    import io
+    import json
+    import zipfile
+    import threemf
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({
+                "layer_height": "0.16",
+                "initial_layer_print_height": "0.24",
+                "wall_loops": "4",
+                "top_shell_layers": 5,
+                "bottom_shell_layers": 4,
+                "sparse_infill_density": "25%",
+                "sparse_infill_pattern": "gyroid",
+                "enable_support": "1",
+                "support_threshold_angle": "35",
+                "brim_width": "5",
+                "skirt_loops": "2",
+                # Machine-specific keys must NOT leak through
+                "printer_settings_id": "Bambu X1C",
+                "nozzle_diameter": ["0.8"],
+                "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+                "machine_start_gcode": "M104 S999",
+            }),
+        )
+    got = threemf.read_print_settings(buf.getvalue())
+    assert got == {
+        "layer_height": 0.16,
+        "first_layer_height": 0.24,
+        "wall_loops": 4,
+        "top_shell_layers": 5,
+        "bottom_shell_layers": 4,
+        "infill_density": pytest.approx(0.25),
+        "infill_pattern": "gyroid",
+        "enable_support": True,
+        "support_threshold_angle": 35.0,
+        "brim_width": 5.0,
+        "skirt_loops": 2,
+    }
+
+
+def test_build_just_slicer_profile_merges_threemf_with_klipper_precedence():
+    snap = {"bed_x": 220.0, "bed_y": 220.0, "nozzle_diameter": 0.4, "max_velocity": 100.0}
+    tmf = {"layer_height": 0.16, "infill_density": 0.25, "wall_loops": 4, "enable_support": True}
+    opts = {"layer_height": 0.2, "supports": False}
+    prof = main.build_just_slicer_profile(snap, opts, (200.0, 200.0), tmf)
+    assert prof["bed_x"] == 220.0
+    assert prof["nozzle_diameter"] == 0.4
+    assert prof["infill_density"] == pytest.approx(0.25)
+    assert prof["wall_loops"] == 4
+    # Explicit job options override 3MF settings
+    assert prof["layer_height"] == 0.2
+    assert prof["enable_support"] is False
+    # Klipper max_velocity still caps speeds
+    assert prof["speed_travel"] == 100.0
+
+
+def test_slicer_backend_settings_and_precedence(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    profile_file = tmp_path / "profile.json"
+    monkeypatch.setattr(main, "CONFIG", config.Config(
+        **{**main.CONFIG.__dict__, "profile_file": profile_file, "slicer_backend": "orca"}
+    ) if hasattr(main.CONFIG, "__dict__") else main.CONFIG)
+    from dataclasses import replace
+    monkeypatch.setattr(main, "CONFIG", replace(main.CONFIG, profile_file=profile_file, slicer_backend="orca"))
+
+    client = TestClient(main.app)
+    r = client.get("/api/settings/slicer")
+    assert r.status_code == 200
+    assert r.json()["slicer_backend"] == "orca"
+
+    r = client.patch("/api/settings/slicer", json={"slicer_backend": "just-slicer"})
+    assert r.status_code == 200
+    assert r.json()["slicer_backend"] == "just-slicer"
+    assert main.active_slicer_backend() == "just-slicer"
+    assert main.active_slicer_backend({"slicer_backend": "orca"}) == "orca"
+    assert main.active_slicer_backend({"slicer_backend": None}) == "just-slicer"
+
+    bad = client.patch("/api/settings/slicer", json={"slicer_backend": "cura"})
+    assert bad.status_code == 400
+
+
+def test_extract_filament_and_merge_with_klipper_precedence():
+    preset = {
+        "nozzle_temperature": ["245"],
+        "nozzle_temperature_initial_layer": ["250"],
+        "hot_plate_temp": ["80"],
+        "hot_plate_temp_initial_layer": ["85"],
+        "filament_density": ["1.27"],
+        "filament_flow_ratio": ["0.96"],
+        "filament_diameter": ["1.75"],
+        "fan_min_speed": ["20"],
+        "fan_max_speed": ["50"],
+        "close_fan_the_first_x_layers": ["3"],
+        "pressure_advance": ["0.08"],
+    }
+    fil = main.extract_just_slicer_filament(preset)
+    assert fil == {
+        "nozzle_temp": 245.0,
+        "nozzle_temp_first_layer": 250.0,
+        "bed_temp": 80.0,
+        "bed_temp_first_layer": 85.0,
+        "filament_density": 1.27,
+        "flow_ratio": 0.96,
+        "filament_diameter": 1.75,
+        "fan_min": 20.0,
+        "fan_max": 50.0,
+        "fan_disable_first_layers": 3,
+        "pressure_advance": 0.08,
+    }
+    # Klipper snapshot wins on pressure_advance (calibrated fact)
+    prof = main.build_just_slicer_profile({"pressure_advance": 0.04}, {}, (220.0, 220.0), {}, fil)
+    assert prof["nozzle_temp"] == 245.0
+    assert prof["bed_temp"] == 80.0
+    assert prof["flow_ratio"] == 0.96
+    assert prof["fan_disable_first_layers"] == 3
+    assert prof["pressure_advance"] == 0.04
+

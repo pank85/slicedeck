@@ -840,19 +840,137 @@ _JUST_SLICER_DEFAULT_SPEEDS = {
 }
 
 
+SLICER_BACKENDS = ("orca", "just-slicer")
+
+
+def _normalise_slicer_backend(raw: object, *, allow_none: bool = True) -> str | None:
+    if raw is None:
+        return None if allow_none else CONFIG.slicer_backend
+    val = str(raw).strip().lower()
+    if not val:
+        return None if allow_none else CONFIG.slicer_backend
+    if val not in SLICER_BACKENDS:
+        raise HTTPException(
+            400, f"slicer_backend must be 'orca' or 'just-slicer' (got {raw!r})"
+        )
+    return val
+
+
+def default_slicer_backend() -> str:
+    """Default slicer from profile.json if set, else CONFIG.slicer_backend."""
+    try:
+        stored = read_profile_document().get("slicer_backend")
+    except Exception:
+        stored = None
+    if isinstance(stored, str) and stored.strip().lower() in SLICER_BACKENDS:
+        return stored.strip().lower()
+    return CONFIG.slicer_backend
+
+
+def active_slicer_backend(job: dict | None = None) -> str:
+    """Resolve effective slicer for a job: per-job override -> Settings -> env default."""
+    if isinstance(job, dict):
+        override = job.get("slicer_backend")
+        if isinstance(override, str) and override.strip().lower() in SLICER_BACKENDS:
+            return override.strip().lower()
+    return default_slicer_backend()
+
+
+def _first_number(value: object) -> float | None:
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return None
+        value = value[0]
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(str(value).strip().rstrip("%").strip())
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def extract_just_slicer_filament(preset: dict | None) -> dict:
+    """Map an Orca filament preset dict onto ``just-slicer`` profile filament keys."""
+    if not isinstance(preset, dict):
+        return {}
+    out: dict = {}
+    float_map = (
+        ("nozzle_temperature", "nozzle_temp"),
+        ("nozzle_temperature_initial_layer", "nozzle_temp_first_layer"),
+        ("hot_plate_temp", "bed_temp"),
+        ("hot_plate_temp_initial_layer", "bed_temp_first_layer"),
+        ("filament_density", "filament_density"),
+        ("filament_flow_ratio", "flow_ratio"),
+        ("filament_diameter", "filament_diameter"),
+        ("fan_min_speed", "fan_min"),
+        ("fan_max_speed", "fan_max"),
+        ("pressure_advance", "pressure_advance"),
+    )
+    for src_key, dst_key in float_map:
+        num = _first_number(preset.get(src_key))
+        if num is not None and (num >= 0.0 if dst_key.startswith("fan_") or dst_key == "pressure_advance" else num > 0.0):
+            out[dst_key] = num
+    fan_off = _first_number(preset.get("close_fan_the_first_x_layers"))
+    if fan_off is not None and fan_off >= 0:
+        out["fan_disable_first_layers"] = int(round(fan_off))
+    return out
+
+
 def build_just_slicer_profile(
     snapshot: dict | None,
     options: dict | None,
     bed_size: tuple[float, float],
+    threemf_settings: dict | None = None,
+    filament_settings: dict | None = None,
 ) -> dict:
-    """Build a ``just-slicer`` JSON profile from a Klipper snapshot + job options."""
+    """Build a ``just-slicer`` JSON profile from Klipper snapshot + filament + 3MF + job options.
+
+    Precedence: built-in defaults < filament preset < 3MF print settings < explicit job options,
+    while machine geometry/limits (including filament_diameter and pressure_advance when reported)
+    always come from the active printer's Klipper snapshot.
+    """
     snap = snapshot if isinstance(snapshot, dict) else {}
     opts = options if isinstance(options, dict) else {}
+    tmf = threemf_settings if isinstance(threemf_settings, dict) else {}
+    fil = filament_settings if isinstance(filament_settings, dict) else {}
     profile: dict = {
         "flavor": "klipper",
         "bed_x": float(snap.get("bed_x") or bed_size[0]),
         "bed_y": float(snap.get("bed_y") or bed_size[1]),
     }
+    for key in (
+        "nozzle_temp",
+        "nozzle_temp_first_layer",
+        "bed_temp",
+        "bed_temp_first_layer",
+        "filament_density",
+        "flow_ratio",
+        "filament_diameter",
+        "fan_min",
+        "fan_max",
+        "fan_disable_first_layers",
+        "pressure_advance",
+    ):
+        if key in fil and fil[key] is not None:
+            profile[key] = fil[key]
+    # Safe, printer-agnostic settings imported from a 3MF (never machine/bed/nozzle/speeds)
+    for key in (
+        "layer_height",
+        "first_layer_height",
+        "wall_loops",
+        "top_shell_layers",
+        "bottom_shell_layers",
+        "infill_density",
+        "infill_pattern",
+        "enable_support",
+        "support_threshold_angle",
+        "brim_width",
+        "skirt_loops",
+    ):
+        if key in tmf and tmf[key] is not None:
+            profile[key] = tmf[key]
+
     for key in (
         "max_height",
         "nozzle_diameter",
@@ -888,6 +1006,12 @@ def build_just_slicer_profile(
             pass
     if opts.get("enable_support") is not None:
         profile["enable_support"] = bool(opts["enable_support"])
+    elif opts.get("supports") is not None:
+        profile["enable_support"] = bool(opts["supports"])
+    if opts.get("brim") is True and "brim_width" not in profile:
+        profile["brim_width"] = 5.0
+    elif opts.get("brim") is False:
+        profile["brim_width"] = 0.0
     if opts.get("wall_loops") is not None:
         try:
             profile["wall_loops"] = max(1, int(opts["wall_loops"]))
@@ -913,7 +1037,7 @@ def refresh_klipper_snapshot(pid: str) -> dict | None:
         return snap
 
 
-def _run_slice_just_slicer(jid, job, d, src, out, options):
+def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
     plate = job.get("plate")
     selector = 0
     if "plate" in job:
@@ -925,7 +1049,20 @@ def _run_slice_just_slicer(jid, job, d, src, out, options):
         selector = plate["index"]
     active = STORE.active(SEED)
     snapshot = refresh_klipper_snapshot(active.id) if active is not None else None
-    profile_data = build_just_slicer_profile(snapshot, options, CONFIG.bed_size)
+    tmf_settings = (
+        threemf.read_print_settings(src) if src.suffix.lower() == ".3mf" else {}
+    )
+    fil_settings: dict = {}
+    fil_path = (paths or {}).get("filament") if isinstance(paths, dict) else None
+    if fil_path is not None:
+        try:
+            fil_preset = prof.effective_preset(fil_path, "filament", CONFIG.orca_datadir)
+            fil_settings = extract_just_slicer_filament(fil_preset)
+        except Exception:
+            fil_settings = {}
+    profile_data = build_just_slicer_profile(
+        snapshot, options, CONFIG.bed_size, tmf_settings, fil_settings
+    )
     profile_path = d / "just_slicer_profile.json"
     profile_path.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")
 
@@ -972,8 +1109,8 @@ def _run_slice_just_slicer(jid, job, d, src, out, options):
 
 
 def _run_slice_effective(jid, job, d, src, out, paths, options):
-    if CONFIG.slicer_backend == "just-slicer":
-        _run_slice_just_slicer(jid, job, d, src, out, options)
+    if active_slicer_backend(job) == "just-slicer":
+        _run_slice_just_slicer(jid, job, d, src, out, paths, options)
         return
     plate = job.get("plate")
     selector = 0
@@ -1450,10 +1587,20 @@ def _prepare_3mf_locked(model_path: Path) -> tuple[dict, str | None]:
     ``slicer_input`` is the job-local ``slice-<stem>.3mf`` to slice instead of the upload
     (None when the original bytes are what gets sliced).
 
+    When the active slicer backend is ``just-slicer``, the active printer (and its Klipper
+    snapshot) is kept unchanged and only safe print settings are imported from the 3MF.
+
     Everything here is best effort: a printer or process this datadir does not know keeps
     the current selection and lands in ``notes``, because the operator would rather get a
     slice attempt they can explain than a failed upload.
     """
+    if active_slicer_backend() == "just-slicer":
+        settings = threemf.read_print_settings(model_path)
+        notes = ["kept active printer (just-slicer uses Klipper snapshot)"]
+        if settings:
+            notes.append(f"imported 3MF print settings: {', '.join(sorted(settings))}")
+        return {"printer": STORE.selected_id(), "process": None, "rewrite": "none",
+                "notes": notes, "print_settings": settings}, None
     datadir = CONFIG.orca_datadir
     presets = prof.list_presets(datadir)
     info = threemf.read_info(model_path)
@@ -1652,7 +1799,8 @@ def _upload_body(jid: str, archive: dict | None, record: dict | None,
     return body
 
 
-async def _upload_model(file: UploadFile, upload_name: str, output_name: str | None) -> dict:
+async def _upload_model(file: UploadFile, upload_name: str, output_name: str | None,
+                        slicer_backend: str | None = None) -> dict:
     name = normalise_output_name(output_name, Path(upload_name).stem)
     jid = uuid.uuid4().hex[:12]
     directory = JOBS / jid
@@ -1667,6 +1815,8 @@ async def _upload_model(file: UploadFile, upload_name: str, output_name: str | N
                   "upload_bytes": size, "model_bytes": dest.stat().st_size,
                   "profile_snapshot": snapshot, "pinned_presets": pins,
                   "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if slicer_backend is not None:
+            fields["slicer_backend"] = slicer_backend
         if record is not None:
             fields["threemf"] = record
         if slicer_input is not None:
@@ -1684,7 +1834,8 @@ async def _upload_model(file: UploadFile, upload_name: str, output_name: str | N
     return _upload_body(jid, None, record)
 
 
-async def _upload_zip(file: UploadFile, upload_name: str, output_name: str | None) -> dict:
+async def _upload_zip(file: UploadFile, upload_name: str, output_name: str | None,
+                      slicer_backend: str | None = None) -> dict:
     """Expand an archive or native 3MF completely, then prepare and publish atomically."""
     scratch = Path(tempfile.mkdtemp(prefix=".upload-", dir=JOBS))
     try:
@@ -1785,6 +1936,8 @@ async def _upload_zip(file: UploadFile, upload_name: str, output_name: str | Non
                 meta["threemf"] = record
             if slicer_input is not None:
                 meta["slicer_input"] = slicer_input
+            if slicer_backend is not None:
+                meta["slicer_backend"] = slicer_backend
             entries.append((item["jid"], item["stage"], meta))
             bodies.append(_upload_body(item["jid"], item["archive"], record, item["plate"], group))
         _publish_upload_batch(entries)
@@ -1800,20 +1953,22 @@ async def _upload_zip(file: UploadFile, upload_name: str, output_name: str | Non
 @app.post("/api/upload")
 async def api_upload(request: Request, file: UploadFile = File(...),
                      output_name: str | None = Form(None),
-                     support_fins: bool = Form(False)):
+                     support_fins: bool = Form(False),
+                     slicer_backend: str | None = Form(None)):
     reject_oversize(request, CONFIG.max_upload_bytes,
                     f"file larger than {CONFIG.max_upload_bytes // (1024*1024)} MB")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED:
         raise HTTPException(400, f"unsupported file type '{suffix}' (allowed: {', '.join(sorted(ALLOWED))})")
+    override_backend = _normalise_slicer_backend(slicer_backend, allow_none=True)
     require_selection()        # before any directory exists, so a 409 leaves nothing behind
     upload_name = Path(file.filename or f"model{suffix}").name
     if (output_name or "").strip():
         normalise_output_name(output_name, Path(upload_name).stem)
     # support_fins is accepted and ignored: fins run at confirmation, not at upload
     if suffix in {".zip", ".3mf"}:
-        return await _upload_zip(file, upload_name, output_name)
-    return await _upload_model(file, upload_name, output_name)
+        return await _upload_zip(file, upload_name, output_name, override_backend)
+    return await _upload_model(file, upload_name, output_name, override_backend)
 
 
 def _canonical_model(jid: str, job: dict) -> Path:
@@ -1940,10 +2095,14 @@ def api_reslice(jid: str, body: dict):
 
 @app.patch("/api/jobs/{jid}/settings")
 def api_reslice_settings(jid: str, body: dict):
-    if set(body) - {"revision", "profile", "options", "pending_support_fins"} or type(body.get("revision")) is not int:
-        raise HTTPException(422, "expected revision and optional profile and options")
+    if set(body) - {"revision", "profile", "options", "pending_support_fins", "slicer_backend"} or type(body.get("revision")) is not int:
+        raise HTTPException(422, "expected revision and optional profile, options, slicer_backend")
     if "pending_support_fins" in body and type(body["pending_support_fins"]) is not bool:
         raise HTTPException(422, "pending_support_fins must be a boolean")
+    override_backend = (
+        _normalise_slicer_backend(body.get("slicer_backend"), allow_none=True)
+        if "slicer_backend" in body else None
+    )
     profile = body.get("profile", {})
     options = body.get("options", {})
     if not isinstance(profile, dict) or set(profile) - {"machine", "process", "filament"}:
@@ -1982,6 +2141,8 @@ def api_reslice_settings(jid: str, body: dict):
         snapshot.update(merged)
         snapshot["options"] = {**snapshot.get("options", {}), **options}
         write_kwargs = {"profile_snapshot": snapshot, "revision": job["revision"] + 1}
+        if "slicer_backend" in body:
+            write_kwargs["slicer_backend"] = override_backend
         if "pending_support_fins" in body:
             write_kwargs["pending_support_fins"] = body["pending_support_fins"]
         updated = write_job(jid, **write_kwargs)
@@ -3001,6 +3162,34 @@ def api_profile_options(body: dict):
         write_profile_file(document)
         regenerate_derived(document)
     return {"ok": True, "options": merged}
+
+
+@app.get("/api/settings/slicer")
+def api_get_slicer_setting():
+    """Return the active default slicer backend and the environment fallback."""
+    return {
+        "slicer_backend": default_slicer_backend(),
+        "env_default": CONFIG.slicer_backend,
+        "available": list(SLICER_BACKENDS),
+    }
+
+
+@app.patch("/api/settings/slicer")
+def api_set_slicer_setting(body: dict):
+    """Persist the default slicer backend ('orca' or 'just-slicer') in profile.json."""
+    if not isinstance(body, dict) or "slicer_backend" not in body:
+        raise HTTPException(422, "expected slicer_backend")
+    backend = _normalise_slicer_backend(body.get("slicer_backend"), allow_none=False)
+    with DERIVED_LOCK:
+        document = read_profile_document()
+        document["slicer_backend"] = backend
+        write_profile_file(document)
+    return {
+        "ok": True,
+        "slicer_backend": backend,
+        "env_default": CONFIG.slicer_backend,
+        "available": list(SLICER_BACKENDS),
+    }
 
 
 @app.get("/api/profile/parent-candidates")

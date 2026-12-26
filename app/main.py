@@ -1080,11 +1080,24 @@ def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
     fil_settings: dict = {}
     fil_path = (paths or {}).get("filament") if isinstance(paths, dict) else None
     if fil_path is not None:
+        fil_file = Path(fil_path)
         try:
-            fil_preset = prof.effective_preset(fil_path, "filament", CONFIG.orca_datadir)
-            fil_settings = extract_just_slicer_filament(fil_preset)
+            # Pinned copies live inside the job directory (outside orca_datadir);
+            # read them directly before falling back to effective_preset inheritance.
+            raw_fil = json.loads(fil_file.read_text(encoding="utf-8"))
+            if isinstance(raw_fil, dict) and (
+                "nozzle_temperature" in raw_fil or "hot_plate_temp" in raw_fil
+            ):
+                fil_settings = extract_just_slicer_filament(raw_fil)
+            else:
+                fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
+                fil_settings = extract_just_slicer_filament(fil_preset)
         except Exception:
-            fil_settings = {}
+            try:
+                fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
+                fil_settings = extract_just_slicer_filament(fil_preset)
+            except Exception:
+                fil_settings = {}
     effective_opts = dict(options) if isinstance(options, dict) else {}
     if job.get("support_fins") and "support_style" not in effective_opts:
         effective_opts["support_fins"] = True

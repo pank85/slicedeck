@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 type Cell = (i64, i64);
 
-const CELL: f64 = 2.5;
+const CELL: f64 = 1.0;
 
 fn cell_center(c: Cell, origin: Vec2) -> Vec2 {
     Vec2::new(
@@ -128,8 +128,7 @@ pub fn generate_supports(
         }
     }
     let gap_layers = (p.support_top_z_distance / p.layer_height).round() as usize;
-    let iface_layers = p.support_interface_layers as usize
-        + (p.support_top_z_distance / p.layer_height).round() as usize;
+    let iface_layers = p.support_interface_layers as usize;
     // grow columns downward; value = layer index of the overhang they serve
     let mut active: HashMap<Cell, usize> = HashMap::new();
     let mut body_cells: Vec<HashSet<Cell>> = vec![HashSet::new(); n];
@@ -152,15 +151,63 @@ pub fn generate_supports(
                 body_cells[i].insert(*c);
             }
         }
+        // columns that reached the model stop below it (must run BEFORE inserting need[i],
+        // because every cell in need[i] is inside layer i and would otherwise be deleted at once)
+        active.retain(|c, _| !inside(i, *c));
         for c in &need[i] {
             active.insert(*c, i);
         }
-        // columns that reached the model stop below it
-        active.retain(|c, _| !inside(i, *c));
     }
     for i in 0..n {
         body[i] = cells_to_regions(&body_cells[i], origin);
         iface[i] = cells_to_regions(&iface_cells[i], origin);
     }
     (body, iface)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
+        Region {
+            outer: Poly {
+                pts: vec![
+                    Vec2::new(x0, y0),
+                    Vec2::new(x1, y0),
+                    Vec2::new(x1, y1),
+                    Vec2::new(x0, y1),
+                ],
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detects_narrow_overhang_smaller_than_old_grid() {
+        let mut p = Profile::default();
+        p.enable_support = true;
+        p.layer_height = 0.2;
+        p.support_top_z_distance = 0.2;
+        p.support_interface_layers = 2;
+        p.support_xy_distance = 0.35;
+
+        // Pillar at x=0..10, y=0..10 for 10 layers, with a 1.5mm overhanging ledge at x=10..11.5
+        // (narrower than the old 2.5mm cell size) starting at layer 6.
+        let mut layers = Vec::new();
+        for i in 0..10 {
+            let x1 = if i >= 6 { 11.5 } else { 10.0 };
+            layers.push(LayerSlice {
+                index: i,
+                z: (i + 1) as f64 * 0.2,
+                thickness: 0.2,
+                regions: vec![rect(0.0, 0.0, x1, 10.0)],
+            });
+        }
+        let (body, iface) = generate_supports(&layers, &p);
+        let body_count: usize = body.iter().map(|v| v.len()).sum();
+        let iface_count: usize = iface.iter().map(|v| v.len()).sum();
+        assert!(body_count > 0, "expected support body under 1.5mm ledge");
+        assert!(iface_count > 0, "expected support interface under 1.5mm ledge");
+    }
 }

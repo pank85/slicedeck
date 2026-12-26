@@ -371,6 +371,7 @@ pub fn build_toolpaths(
         }
 
         // supports
+        let support_speed = if first { p.speed_first_layer } else { p.speed_support };
         if p.support_style == SupportStyle::Fins {
             let spacing = p.fin_spacing.max(p.support_line_width * 2.0);
             if let Some(regs) = support_body.get(idx) {
@@ -382,7 +383,7 @@ pub fn build_toolpaths(
                         0.0,
                         Role::Support,
                         p.support_line_width,
-                        p.speed_support,
+                        support_speed,
                     ));
                 }
             }
@@ -395,7 +396,7 @@ pub fn build_toolpaths(
                         0.0,
                         Role::SupportInterface,
                         p.support_line_width,
-                        p.speed_support,
+                        support_speed,
                     );
                     paths.extend(perforate_paths(&raw, 1.6, 1.2));
                 }
@@ -404,15 +405,19 @@ pub fn build_toolpaths(
             if let Some(regs) = support_body.get(idx) {
                 for r in regs {
                     if let Some(off) = offset_poly(&r.outer, -p.support_line_width / 2.0) {
-                        paths.push(path(Role::Support, off.pts, true, p.support_line_width, p.speed_support));
+                        paths.push(path(Role::Support, off.pts, true, p.support_line_width, support_speed));
                     }
-                    if p.support_density > 0.0 {
+                    let (lo, hi) = r.outer.bbox();
+                    let min_dim = (hi.x - lo.x).min(hi.y - lo.y);
+                    // Skip infill inside narrow support strips where a wall-to-wall infill line
+                    // would heavily overlap the perimeter and pile up vertically into the nozzle.
+                    if p.support_density > 0.0 && min_dim >= 3.0 * p.support_line_width {
                         let spacing = p.support_line_width / p.support_density;
                         let ang = if idx % 2 == 0 { 0.0 } else { 90.0 };
                         let inner: Vec<Region> = inner_region(r, p.support_line_width / 2.0)
                             .into_iter()
                             .collect();
-                        paths.extend(scan_infill(&inner, spacing, ang, Role::Support, p.support_line_width, p.speed_support));
+                        paths.extend(scan_infill(&inner, spacing, ang, Role::Support, p.support_line_width, support_speed));
                     }
                 }
             }
@@ -426,7 +431,7 @@ pub fn build_toolpaths(
                         ang,
                         Role::SupportInterface,
                         p.support_line_width,
-                        p.speed_support,
+                        support_speed,
                     ));
                 }
             }

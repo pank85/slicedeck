@@ -386,9 +386,12 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     }
                     retracted = false;
                 }
+                // Rounded-stadium bead cross-section (matches OrcaSlicer / PrusaSlicer),
+                // avoiding the ~12% over-extrusion of a rectangular w*h model.
+                let bead_area = (path.width - layer.thickness).max(0.0) * layer.thickness
+                    + PI * (layer.thickness * 0.5) * (layer.thickness * 0.5);
                 let delta_e = if filament_area > 0.0 {
-                    path.width * layer.thickness * seg_len * path.flow * profile.flow_ratio
-                        / filament_area
+                    bead_area * seg_len * path.flow * profile.flow_ratio / filament_area
                 } else {
                     0.0
                 };
@@ -530,7 +533,8 @@ mod tests {
         let lines = extrusion_lines(&gcode);
         assert_eq!(lines.len(), 4, "closed square must have 4 segments: {}", gcode);
         let area = std::f64::consts::PI * (p.filament_diameter / 2.0).powi(2);
-        let expected_delta = 0.42 * 0.2 * 10.0 * 1.0 * p.flow_ratio / area;
+        let bead_area = (0.42 - 0.2) * 0.2 + std::f64::consts::PI * 0.1 * 0.1;
+        let expected_delta = bead_area * 10.0 * 1.0 * p.flow_ratio / area;
         let mut prev_e = 0.0;
         for line in &lines {
             assert!(line.contains("F2400"), "feed must be F2400: {}", line);

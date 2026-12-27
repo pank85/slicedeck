@@ -388,3 +388,41 @@ def test_profiles_ui_has_filter_and_just_slicer_editor(client):
     assert '"/api/just-slicer/profiles/select"' in page
     assert 'spec.type === "percent"' in page
     assert "pct / 100" in page
+
+
+def test_collect_js_profile_values_omits_empty_number_inputs():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is unavailable")
+
+    html = (Path(__file__).resolve().parent.parent / "app" / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"function collectJsProfileValues\(\)\s*\{.*?\n\}", html, re.S)
+    assert m, "collectJsProfileValues() not found in app/index.html"
+    fn_src = m.group(0)
+
+    js = f"""
+    let jsFieldEls = {{
+      infill_density: {{ input: {{ value: "" }}, spec: {{ key: "infill_density", label: "Infill", type: "percent", min: 0, max: 100 }} }},
+      top_layers: {{ input: {{ value: "   " }}, spec: {{ key: "top_layers", label: "Top layers", type: "int", min: 0, max: 50 }} }},
+      z_hop_height: {{ input: {{ value: "" }}, spec: {{ key: "z_hop_height", label: "Z-hop", type: "float", min: 0, max: 10 }} }},
+      brim_width: {{ input: {{ value: "0" }}, spec: {{ key: "brim_width", label: "Brim", type: "float", min: 0, max: 50 }} }},
+      wall_loops: {{ input: {{ value: "3" }}, spec: {{ key: "wall_loops", label: "Walls", type: "int", min: 1, max: 20 }} }},
+      z_hop: {{ input: {{ value: "true" }}, spec: {{ key: "z_hop", label: "Smart Z-hop", type: "bool" }} }},
+      start_gcode: {{ input: {{ value: "" }}, spec: {{ key: "start_gcode", label: "Start", type: "textarea" }} }},
+    }};
+    {fn_src}
+    const out = collectJsProfileValues();
+    if ("infill_density" in out) throw new Error("empty percent should be omitted");
+    if ("top_layers" in out) throw new Error("blank int should be omitted");
+    if ("z_hop_height" in out) throw new Error("empty float should be omitted");
+    if (out.brim_width !== 0) throw new Error("explicit 0 should be preserved, got " + out.brim_width);
+    if (out.wall_loops !== 3) throw new Error("wall_loops expected 3");
+    if (out.z_hop !== true) throw new Error("z_hop expected true");
+    if (out.start_gcode !== "") throw new Error("empty textarea should be kept as empty string");
+    """
+    res = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+

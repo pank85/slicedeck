@@ -425,3 +425,22 @@ def test_klipper_macro_detection_and_autowire():
     assert prof["before_layer_change_gcode"] == "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
     assert prof["after_layer_change_gcode"] == "AFTER_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
 
+
+def test_build_just_slicer_profile_explicit_brim_overrides_zero_process_brim():
+    proc_zero = main.extract_just_slicer_process({"brim_width": "0"})
+    assert proc_zero["brim_width"] == 0.0
+
+    # Explicit brim=True must set default 5.0mm even when process preset sets brim_width=0.0
+    prof_on = main.build_just_slicer_profile({}, {"brim": True}, (220.0, 220.0), {}, {}, proc_zero)
+    assert prof_on["brim_width"] == 5.0
+
+    # Explicit brim=True must preserve a positive brim_width from process preset
+    proc_pos = main.extract_just_slicer_process({"brim_width": "8"})
+    prof_keep = main.build_just_slicer_profile({}, {"brim": True}, (220.0, 220.0), {}, {}, proc_pos)
+    assert prof_keep["brim_width"] == 8.0
+
+    # Explicit brim=False still forces brim_width=0.0
+    prof_off = main.build_just_slicer_profile({}, {"brim": False}, (220.0, 220.0), {}, {}, proc_pos)
+    assert prof_off["brim_width"] == 0.0
+
+

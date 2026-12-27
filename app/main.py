@@ -1237,7 +1237,7 @@ def build_just_slicer_profile(
         profile["enable_support"] = bool(opts["enable_support"])
     elif opts.get("supports") is not None:
         profile["enable_support"] = bool(opts["supports"])
-    if opts.get("brim") is True and "brim_width" not in profile:
+    if opts.get("brim") is True and float(profile.get("brim_width") or 0.0) <= 0.0:
         profile["brim_width"] = 5.0
     elif opts.get("brim") is False:
         profile["brim_width"] = 0.0

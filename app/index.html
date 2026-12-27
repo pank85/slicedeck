@@ -1324,26 +1324,6 @@ input[type=checkbox]{
 <script src="/vendor/xterm/addon-fit.js"></script>
 <style>
 .terminal-toolbar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:1rem 0}.terminal-toolbar .btn{min-height:44px;min-width:44px}.terminal-status{flex:1 1 100%;font-size:1rem}.terminal-shell{background:#151a20;border:1px solid #53616c;border-radius:8px;padding:0;min-width:0;height: min(65vh, 640px);min-height:300px;overflow:hidden}.terminal-shell:focus-within,.terminal-shell.drop-active{outline:2px solid #70bfff;outline-offset:3px}.terminal-host{height:100%;width:100%;padding:0;overflow:hidden}.terminal-host .xterm{height:100%;padding:0}.terminal-quick-keys{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.5rem}.terminal-quick-keys .btn{padding:.3rem .55rem}
-/* ---------- just-slicer profiles ---------- */
-.preset-controls-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;align-items:start}
-.preset-controls-grid .field{margin-top:0}
-#orcaProfilesSection,#justSlicerProfilesSection{display:grid;gap:var(--space-5);margin-top:var(--space-5)}
-.js-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
-.js-toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;margin-top:14px}
-.js-toolbar .field{flex:1 1 240px;margin-top:0}
-.js-groups{display:grid;gap:12px;margin-top:16px}
-.js-group{border:1px solid var(--color-border);border-radius:var(--radius-md);background:rgba(12,16,23,.55);overflow:hidden}
-.js-group > summary{display:flex;align-items:center;justify-content:space-between;min-height:var(--target-min);padding:10px 14px;cursor:pointer;font-weight:620;font-size:.95rem;color:var(--color-foreground);list-style:none;user-select:none}
-.js-group > summary::-webkit-details-marker{display:none}
-.js-group > summary::after{content:"▸";color:var(--color-muted-foreground);transition:transform var(--dur) var(--ease)}
-.js-group[open] > summary::after{transform:rotate(90deg)}
-.js-group > summary:hover{background:rgba(148,163,184,.06)}
-.js-group-body{padding:4px 14px 14px;border-top:1px solid rgba(148,163,184,.10)}
-.js-group-hint{margin:8px 0 10px}
-.js-field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 16px;margin-top:10px}
-.js-field-grid .field{margin-top:0}
-.js-field-grid .field-wide{grid-column:1 / -1}
-.js-readonly-banner{margin-top:12px;padding:10px 14px;border:1px solid rgba(251,191,36,.35);border-radius:var(--radius-sm);background:rgba(251,191,36,.08);color:#FDE68A;font-size:var(--text-sm)}
 </style>
 </head>
 <body>
@@ -1503,14 +1483,6 @@ input[type=checkbox]{
                 <option value="yes">Yes</option>
               </select>
             </div>
-            <div class="field">
-              <label for="optSlicerBackend">Slicer</label>
-              <select id="optSlicerBackend">
-                <option value="">Default</option>
-                <option value="orca">OrcaSlicer</option>
-                <option value="just-slicer">just-slicer</option>
-              </select>
-            </div>
             <p class="hint" id="fitHint">Shrink to fit scales the model by one uniform factor to fit the selected printer's bed; it also orients it. Auto-orient alone is safe for a model that already fits. Support fins cannot shrink or auto-orient.</p>
           </div>
           <div class="field">
@@ -1611,29 +1583,6 @@ input[type=checkbox]{
     <h1 id="presetsTitle" tabindex="-1">Presets</h1>
     <p class="view-sub">Machine and process presets available to the slicer.</p>
     <p class="meta">Edit the basic settings of a machine and its process presets. Supports and brim are set on the dashboard profile card, not here.</p>
-    <section class="card" aria-labelledby="slicerSettingTitle">
-      <h2 id="slicerSettingTitle">Default slicer &amp; profile filter</h2>
-      <div class="preset-controls-grid">
-        <div class="field">
-          <label for="defaultSlicerSelect">Slicer backend</label>
-          <select id="defaultSlicerSelect">
-            <option value="orca">OrcaSlicer</option>
-            <option value="just-slicer">just-slicer (Klipper snapshot)</option>
-          </select>
-          <p class="hint" id="defaultSlicerHint">Can be overridden per upload in Print options.</p>
-        </div>
-        <div class="field">
-          <label for="profileSlicerFilter">Show profiles</label>
-          <select id="profileSlicerFilter" aria-label="Filter profiles by slicer">
-            <option value="all">All</option>
-            <option value="orca">Orca</option>
-            <option value="just-slicer">Just-Slicer</option>
-          </select>
-          <p class="hint">Filter between OrcaSlicer presets and Just-Slicer profiles.</p>
-        </div>
-      </div>
-    </section>
-    <div id="orcaProfilesSection">
     <section class="card" aria-labelledby="machineCardTitle">
       <h2 id="machineCardTitle">Machine</h2>
       <div class="acts">
@@ -1660,42 +1609,6 @@ input[type=checkbox]{
       <div class="actions"><button id="saveProcessBtn" type="button">Save process</button>
         <button id="deleteProcessBtn" type="button" class="danger">Delete process</button></div>
     </section>
-    </div>
-    <div id="justSlicerProfilesSection">
-    <section class="card" aria-labelledby="justSlicerProfilesTitle">
-      <div class="js-head">
-        <h2 id="justSlicerProfilesTitle">Just-Slicer Profiles</h2>
-        <span id="jsActivePill" class="pill">Fallback: Orca process preset</span>
-      </div>
-      <p class="hint">Manage flat JSON profiles for <span class="mono">just-slicer</span>. Printer limits from the active printer's Moonraker/Klipper snapshot always cap speeds, accelerations, and machine geometry.</p>
-      <div class="field">
-        <label for="jsActiveProfileSelect">Active just-slicer profile for slicing</label>
-        <select id="jsActiveProfileSelect"></select>
-        <p class="hint">When set to None, just-slicer falls back to the pinned Orca process preset.</p>
-      </div>
-      <div class="js-toolbar">
-        <div class="field">
-          <label for="jsProfileSelect">Inspect / edit profile</label>
-          <select id="jsProfileSelect"></select>
-        </div>
-        <button type="button" class="btn" id="jsNewBtn">New profile</button>
-        <button type="button" class="btn" id="jsDuplicateBtn">Duplicate</button>
-        <button type="button" class="btn btn-danger" id="jsDeleteBtn">Delete</button>
-      </div>
-      <p class="js-readonly-banner" id="jsReadOnlyNote" role="status" hidden></p>
-      <div class="field">
-        <label for="jsProfileName">Profile name</label>
-        <input id="jsProfileName" type="text" maxlength="80" placeholder="e.g. Fast PLA 0.20mm" autocomplete="off">
-      </div>
-      <div id="jsProfileForm" class="js-groups"></div>
-      <p class="err" id="jsProfileError" role="alert" hidden></p>
-      <div class="actions">
-        <button type="button" class="btn btn-primary" id="jsSaveBtn">Save profile</button>
-        <button type="button" class="btn btn-primary" id="jsSaveCopyBtn" hidden>Save as copy</button>
-        <button type="button" class="btn" id="jsResetBtn">Reset</button>
-      </div>
-    </section>
-    </div>
   </section>
 
   <!-- ================= filaments ================= -->
@@ -2331,8 +2244,6 @@ async function upload(file) {
   fd.append("file", file);
   const name = ($("#outputName").value || "").trim();
   if (name) fd.append("output_name", name);
-  const slicerOverride = ($("#optSlicerBackend")?.value || "").trim();
-  if (slicerOverride) fd.append("slicer_backend", slicerOverride);
   toast(`Uploading: ${file.name}`);
   setUploadProgress(0, file.size);
   try {
@@ -3648,8 +3559,6 @@ function setPrintOptions(job) {
   if (optOrient) optOrient.value = opts.auto_orient !== false ? "yes" : "no";
   const optShrink = $("#optShrinkFit");
   if (optShrink) optShrink.value = opts.shrink_to_fit ? "yes" : "no";
-  const optSlicer = $("#optSlicerBackend");
-  if (optSlicer) optSlicer.value = job.slicer_backend || "";
 
   const cb = $("#supportFins");
   if (cb) {
@@ -3764,7 +3673,6 @@ async function slicePrintOptions() {
         revision: isPreviewOpen && previewJob ? previewJob.revision : job.revision,
         options,
         pending_support_fins: fins,
-        slicer_backend: ($("#optSlicerBackend")?.value || "") || null,
       };
       if (isPreviewOpen) {
         const profile = {
@@ -4310,8 +4218,6 @@ function collectForm(rel) {
 }
 
 async function loadPresets() {
-  applyProfileSlicerFilter();
-  loadJustSlicerProfiles();
   const mSel = $("#machineSelect"), pSel = $("#processSelect");
   const res = await fetch("/api/presets?kind=machine");
   const data = await res.json();
@@ -4466,421 +4372,6 @@ async function loadFilament(rel) {
     renderPresetForm($("#filamentForm"), j);
   };
 }
-
-async function loadSlicerSetting() {
-  const sel = $("#defaultSlicerSelect");
-  if (!sel) return;
-  try {
-    const r = await fetch("/api/settings/slicer");
-    if (!r.ok) return;
-    const data = await r.json();
-    sel.value = data.slicer_backend || "orca";
-    const hint = $("#defaultSlicerHint");
-    if (hint) hint.textContent = `Environment fallback: ${data.env_default || "orca"}. Can be overridden per slice in Print options.`;
-  } catch { /* ignore */ }
-}
-
-const _defaultSlicerEl = $("#defaultSlicerSelect");
-if (_defaultSlicerEl) {
-  loadSlicerSetting();
-  _defaultSlicerEl.addEventListener("change", async () => {
-    try {
-      const r = await fetch("/api/settings/slicer", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slicer_backend: _defaultSlicerEl.value }),
-      });
-      const j = await r.json();
-      if (!r.ok) { toast(j.detail || r.statusText, 5000); return; }
-      toast(`Default slicer: ${j.slicer_backend}`);
-    } catch (err) {
-      toast(`Failed to save slicer setting: ${err}`, 5000);
-    }
-  });
-}
-
-/* ---------------- profile slicer filter & just-slicer profiles ---------------- */
-let jsDirty = false;
-let jsCurrentProfile = null;
-let jsSchemaCache = null;
-let jsFieldEls = {};
-let jsCreatingNew = false;
-
-function applyProfileSlicerFilter() {
-  const filter = ($("#profileSlicerFilter")?.value || "all").toLowerCase();
-  const orcaSec = $("#orcaProfilesSection");
-  const jsSec = $("#justSlicerProfilesSection");
-  if (orcaSec) orcaSec.hidden = filter === "just-slicer";
-  if (jsSec) jsSec.hidden = filter === "orca";
-}
-
-function setJsError(msg) {
-  const box = $("#jsProfileError");
-  if (!box) return;
-  box.textContent = msg || "";
-  box.hidden = !msg;
-}
-
-function updateJsActivePill(activeId, profiles) {
-  const pill = $("#jsActivePill");
-  if (!pill) return;
-  if (!activeId) {
-    pill.textContent = "Fallback: Orca process preset";
-    pill.className = "pill";
-    return;
-  }
-  const match = (profiles || []).find(p => p.id === activeId);
-  pill.textContent = "Active: " + (match ? match.name : activeId);
-  pill.className = "pill pill-ok";
-}
-
-function renderJsProfileForm(profile, schema, isNew = false) {
-  const container = $("#jsProfileForm");
-  if (!container) return;
-  container.innerHTML = "";
-  jsFieldEls = {};
-  jsCurrentProfile = profile;
-  jsCreatingNew = isNew;
-  setJsError("");
-
-  const isReadOnly = !isNew && !profile.editable;
-  const note = $("#jsReadOnlyNote");
-  if (note) {
-    note.textContent = isReadOnly
-      ? (profile.read_only_reason || "Built-in default profile (read-only). Edit fields and click Save as copy to create a custom profile.")
-      : "";
-    note.hidden = !isReadOnly;
-  }
-
-  const nameInput = $("#jsProfileName");
-  if (nameInput) {
-    nameInput.value = isNew ? "" : (isReadOnly ? `${profile.name} (copy)` : profile.name);
-    nameInput.placeholder = isNew ? "New profile name (required)" : "Profile name";
-  }
-
-  const saveBtn = $("#jsSaveBtn");
-  const saveCopyBtn = $("#jsSaveCopyBtn");
-  const delBtn = $("#jsDeleteBtn");
-  const dupBtn = $("#jsDuplicateBtn");
-  if (saveBtn) saveBtn.hidden = isReadOnly;
-  if (saveCopyBtn) saveCopyBtn.hidden = !isReadOnly;
-  if (delBtn) delBtn.disabled = isNew || !profile.deletable;
-  if (dupBtn) dupBtn.disabled = isNew;
-
-  const groups = (schema && schema.groups) || [];
-  const fields = (schema && schema.fields) || [];
-  const values = (profile && profile.values) || {};
-
-  for (const group of groups) {
-    const groupFields = fields.filter(f => f.group === group.id);
-    if (!groupFields.length) continue;
-    const details = el("details", { class: "js-group" });
-    if (group.open) details.open = true;
-    details.appendChild(el("summary", { text: group.label }));
-    const body = el("div", { class: "js-group-body" });
-    if (group.hint) {
-      body.appendChild(el("p", { class: "hint js-group-hint", text: group.hint }));
-    }
-    const grid = el("div", { class: "js-field-grid" });
-
-    for (const f of groupFields) {
-      const val = values[f.key] !== undefined ? values[f.key] : f.default;
-      const wrap = el("div", { class: f.type === "textarea" ? "field field-wide" : "field" });
-      const inputId = `js_field_${f.key}`;
-      const labelText = f.label + (f.unit ? ` (${f.unit})` : "");
-      wrap.appendChild(el("label", { for: inputId, text: labelText }));
-
-      let input;
-      if (f.type === "bool") {
-        input = el("select", { id: inputId });
-        for (const [v, t] of [["true", "On"], ["false", "Off"]]) {
-          const o = el("option", { value: v, text: t });
-          if (Boolean(val) === (v === "true")) o.selected = true;
-          input.appendChild(o);
-        }
-      } else if (f.type === "enum") {
-        input = el("select", { id: inputId });
-        for (const c of (f.choices || [])) {
-          const o = el("option", { value: c, text: c });
-          if (String(val) === String(c)) o.selected = true;
-          input.appendChild(o);
-        }
-      } else if (f.type === "textarea") {
-        input = el("textarea", { id: inputId, rows: "3", class: "mono" });
-        input.value = val == null ? "" : String(val);
-      } else if (f.type === "percent") {
-        // UI displays 0..100 %, mapped to 0..1 fraction on save
-        input = el("input", {
-          id: inputId,
-          type: "number",
-          inputmode: "decimal",
-          min: "0",
-          max: "100",
-          step: String(f.step ?? 1),
-        });
-        const pct = Math.round((Number(val) || 0) * 10000) / 100;
-        input.value = String(pct);
-      } else {
-        input = el("input", {
-          id: inputId,
-          type: "number",
-          inputmode: f.type === "int" ? "numeric" : "decimal",
-          step: String(f.step ?? (f.type === "int" ? 1 : "any")),
-        });
-        if (f.min !== undefined) input.min = String(f.min);
-        if (f.max !== undefined) input.max = String(f.max);
-        input.value = val == null ? "" : String(val);
-      }
-
-      input.dataset.key = f.key;
-      input.dataset.type = f.type;
-      input.addEventListener("input", () => { jsDirty = true; setJsError(""); });
-      input.addEventListener("change", () => { jsDirty = true; setJsError(""); });
-      wrap.appendChild(input);
-      if (f.hint) {
-        wrap.appendChild(el("span", { class: "hint", text: f.hint }));
-      }
-      grid.appendChild(wrap);
-      jsFieldEls[f.key] = { input, spec: f };
-    }
-
-    body.appendChild(grid);
-    details.appendChild(body);
-    container.appendChild(details);
-  }
-  jsDirty = false;
-}
-
-function collectJsProfileValues() {
-  const out = {};
-  for (const [key, { input, spec }] of Object.entries(jsFieldEls)) {
-    const raw = input.value;
-    if (spec.type === "bool") {
-      out[key] = raw === "true";
-    } else if (spec.type === "enum" || spec.type === "textarea") {
-      out[key] = raw;
-    } else if (String(raw).trim() === "") {
-      continue;
-    } else if (spec.type === "percent") {
-      const pct = Number(raw);
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-        throw new Error(`${spec.label}: must be between 0% and 100%`);
-      }
-      out[key] = Math.round((pct / 100) * 1e6) / 1e6;
-    } else if (spec.type === "int") {
-      const n = Number(raw);
-      if (!Number.isInteger(n)) {
-        throw new Error(`${spec.label}: must be a whole number`);
-      }
-      if (spec.min !== undefined && n < spec.min) throw new Error(`${spec.label}: must be >= ${spec.min}`);
-      if (spec.max !== undefined && n > spec.max) throw new Error(`${spec.label}: must be <= ${spec.max}`);
-      out[key] = n;
-    } else {
-      const n = Number(raw);
-      if (!Number.isFinite(n)) {
-        throw new Error(`${spec.label}: must be a valid number`);
-      }
-      if (spec.min !== undefined && n < spec.min) throw new Error(`${spec.label}: must be >= ${spec.min}`);
-      if (spec.max !== undefined && n > spec.max) throw new Error(`${spec.label}: must be <= ${spec.max}`);
-      out[key] = n;
-    }
-  }
-  if (out.layer_height !== undefined && out.nozzle_diameter !== undefined && out.layer_height > out.nozzle_diameter) {
-    throw new Error(`Layer height (${out.layer_height} mm) cannot exceed nozzle diameter (${out.nozzle_diameter} mm)`);
-  }
-  return out;
-}
-
-async function loadJustSlicerProfile(profileId) {
-  if (!profileId) return;
-  const r = await fetch("/api/just-slicer/profiles/" + encodeURIComponent(profileId));
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    setJsError(data.detail || r.statusText);
-    return;
-  }
-  if (data.schema) jsSchemaCache = data.schema;
-  renderJsProfileForm(data, data.schema || jsSchemaCache, false);
-}
-
-async function loadJustSlicerProfiles(selectId = null) {
-  const activeSel = $("#jsActiveProfileSelect");
-  const viewSel = $("#jsProfileSelect");
-  if (!activeSel || !viewSel) return;
-  try {
-    const r = await fetch("/api/just-slicer/profiles");
-    const data = await r.json();
-    if (!r.ok) { setJsError(data.detail || r.statusText); return; }
-    const profiles = data.profiles || [];
-    const active = data.active || "";
-    if (data.schema) jsSchemaCache = data.schema;
-    updateJsActivePill(active, profiles);
-
-    activeSel.innerHTML = "";
-    activeSel.appendChild(el("option", { value: "", text: "None (fallback to Orca process preset)" }));
-    for (const p of profiles) {
-      const o = el("option", {
-        value: p.id,
-        text: p.name + (p.builtin ? " (built-in)" : ""),
-      });
-      if (p.id === active) o.selected = true;
-      activeSel.appendChild(o);
-    }
-
-    const wanted = selectId || viewSel.value || active || (profiles[0] && profiles[0].id) || "";
-    viewSel.innerHTML = "";
-    for (const p of profiles) {
-      const suffix = p.builtin ? " (built-in · read-only)" : (p.id === active ? " (active)" : "");
-      const o = el("option", { value: p.id, text: p.name + suffix });
-      if (p.id === wanted) o.selected = true;
-      viewSel.appendChild(o);
-    }
-    if (viewSel.value) {
-      viewSel.dataset.prev = viewSel.value;
-      await loadJustSlicerProfile(viewSel.value);
-    }
-  } catch (err) {
-    setJsError(`Failed to load just-slicer profiles: ${err}`);
-  }
-}
-
-const _profileFilterEl = $("#profileSlicerFilter");
-if (_profileFilterEl) {
-  _profileFilterEl.addEventListener("change", applyProfileSlicerFilter);
-}
-
-const _jsActiveSel = $("#jsActiveProfileSelect");
-if (_jsActiveSel) {
-  _jsActiveSel.addEventListener("change", async () => {
-    const id = _jsActiveSel.value || null;
-    try {
-      const r = await fetch("/api/just-slicer/profiles/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(j.detail || r.statusText, 5000); await loadJustSlicerProfiles(); return; }
-      toast(id ? "Active just-slicer profile updated" : "Using Orca process preset fallback");
-      await loadJustSlicerProfiles($("#jsProfileSelect")?.value || null);
-    } catch (err) {
-      toast(`Failed to select profile: ${err}`, 5000);
-    }
-  });
-}
-
-const _jsProfileSel = $("#jsProfileSelect");
-if (_jsProfileSel) {
-  _jsProfileSel.addEventListener("change", async () => {
-    if (jsDirty && !await ask("Discard changes?", "You have unsaved just-slicer profile edits.")) {
-      _jsProfileSel.value = _jsProfileSel.dataset.prev || _jsProfileSel.value;
-      return;
-    }
-    _jsProfileSel.dataset.prev = _jsProfileSel.value;
-    await loadJustSlicerProfile(_jsProfileSel.value);
-  });
-}
-
-const _jsNewBtn = $("#jsNewBtn");
-if (_jsNewBtn) {
-  _jsNewBtn.addEventListener("click", async () => {
-    if (jsDirty && !await ask("Discard changes?", "You have unsaved just-slicer profile edits.")) return;
-    if (!jsSchemaCache) await loadJustSlicerProfiles();
-    const defaults = {};
-    for (const f of (jsSchemaCache?.fields || [])) defaults[f.key] = f.default;
-    renderJsProfileForm({ id: "", name: "", editable: true, deletable: false, values: defaults }, jsSchemaCache, true);
-    $("#jsProfileName")?.focus();
-  });
-}
-
-const _jsDuplicateBtn = $("#jsDuplicateBtn");
-if (_jsDuplicateBtn) {
-  _jsDuplicateBtn.addEventListener("click", async () => {
-    const id = $("#jsProfileSelect")?.value;
-    if (!id) return;
-    try {
-      const r = await fetch(`/api/just-slicer/profiles/${encodeURIComponent(id)}/duplicate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setJsError(j.detail || r.statusText); return; }
-      toast(`Duplicated as "${j.name}"`);
-      jsDirty = false;
-      await loadJustSlicerProfiles(j.id);
-    } catch (err) {
-      setJsError(`Duplicate failed: ${err}`);
-    }
-  });
-}
-
-async function saveJsProfile({ asCopy = false } = {}) {
-  setJsError("");
-  const name = ($("#jsProfileName")?.value || "").trim();
-  if (!name) {
-    setJsError("Profile name is required.");
-    $("#jsProfileName")?.focus();
-    return;
-  }
-  let values;
-  try {
-    values = collectJsProfileValues();
-  } catch (err) {
-    setJsError(err.message);
-    return;
-  }
-  try {
-    let r;
-    if (jsCreatingNew || asCopy) {
-      r = await fetch("/api/just-slicer/profiles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, values, select: asCopy }),
-      });
-    } else {
-      const id = jsCurrentProfile?.id;
-      if (!id) return;
-      r = await fetch(`/api/just-slicer/profiles/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, values }),
-      });
-    }
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { setJsError(j.detail || r.statusText); return; }
-    toast(jsCreatingNew || asCopy ? `Created profile "${j.name}"` : `Saved profile "${j.name}"`);
-    jsDirty = false;
-    await loadJustSlicerProfiles(j.id);
-  } catch (err) {
-    setJsError(`Save failed: ${err}`);
-  }
-}
-
-$("#jsSaveBtn")?.addEventListener("click", () => saveJsProfile({ asCopy: false }));
-$("#jsSaveCopyBtn")?.addEventListener("click", () => saveJsProfile({ asCopy: true }));
-$("#jsResetBtn")?.addEventListener("click", async () => {
-  jsDirty = false;
-  const id = $("#jsProfileSelect")?.value;
-  if (id) await loadJustSlicerProfile(id);
-});
-
-$("#jsDeleteBtn")?.addEventListener("click", async () => {
-  if (!jsCurrentProfile || !jsCurrentProfile.deletable) return;
-  if (!await ask(`Delete profile ${jsCurrentProfile.name}?`, "This permanently removes this just-slicer profile.")) return;
-  try {
-    const r = await fetch(`/api/just-slicer/profiles/${encodeURIComponent(jsCurrentProfile.id)}`, {
-      method: "DELETE",
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { setJsError(j.detail || r.statusText); return; }
-    toast(`Deleted "${jsCurrentProfile.name}"`);
-    jsDirty = false;
-    await loadJustSlicerProfiles("builtin:default");
-  } catch (err) {
-    setJsError(`Delete failed: ${err}`);
-  }
-});
 
 </script>
 </body>

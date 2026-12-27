@@ -28,8 +28,6 @@ DEFAULTS: dict[str, str] = {
     "PORT": "8088",
     "DATA_DIR": "/data",
     "ORCA_BIN": "/opt/orca/bin/orca-slicer",
-    "SLICER_BACKEND": "orca",
-    "JUST_SLICER_BIN": "just-slicer",
     "MAX_UPLOAD_MB": "500",
     "KEEP_JOBS": "25",
     "SLICE_TIMEOUT": "900",
@@ -79,8 +77,6 @@ class Config:
     env_printer_url: str       # PRINTER_URL (default http://127.0.0.1:7125, rstrip("/"))
     env_printer_api_key: str | None  # None when the env seed is not configured
     printer_ui_url: str        # PRINTER_UI_URL fallback for the env printer ("" = none)
-    slicer_backend: str = "orca"  # "orca" or "just-slicer"
-    just_slicer_bin: Path = Path("just-slicer")
 
 
 def parse_bed_size(value: str) -> tuple[float, float]:
@@ -213,14 +209,6 @@ def load_config(env: Mapping[str, str] | None = None, *, printer_seed_required: 
     # browser is asked to frame, so an unconfigured portal simply has no embedded UI
     printer_ui_url = parse_ui_url(source.get("PRINTER_UI_URL") or "")
 
-    slicer_backend = (source.get("SLICER_BACKEND") or DEFAULTS["SLICER_BACKEND"]).strip().lower()
-    if slicer_backend not in ("orca", "just-slicer"):
-        raise ConfigError(
-            f"SLICER_BACKEND must be 'orca' or 'just-slicer' (got {slicer_backend!r})"
-        )
-    just_slicer_raw = (source.get("JUST_SLICER_BIN") or DEFAULTS["JUST_SLICER_BIN"]).strip()
-    just_slicer_bin = Path(_expand_path(just_slicer_raw, source))
-
     return Config(
         printer_url=printer_url,
         # trimmed of surrounding whitespace; becomes the X-Api-Key header, never printed
@@ -249,8 +237,6 @@ def load_config(env: Mapping[str, str] | None = None, *, printer_seed_required: 
         env_printer_url=printer_url,
         env_printer_api_key=env_printer_api_key,
         printer_ui_url=printer_ui_url,
-        slicer_backend=slicer_backend,
-        just_slicer_bin=just_slicer_bin,
     )
 
 

@@ -60,6 +60,7 @@ from fastapi.staticfiles import StaticFiles
 import archives
 import config
 import fit
+import just_slicer_profiles as js_prof
 import mesh
 import moonraker
 import preview
@@ -1085,6 +1086,22 @@ def extract_just_slicer_process(preset: dict | None) -> dict:
     return out
 
 
+def active_just_slicer_profile_id() -> str | None:
+    """Active just-slicer profile id from profile.json, or None when unset/missing."""
+    try:
+        stored = read_profile_document().get("just_slicer_profile")
+    except Exception:
+        return None
+    if not isinstance(stored, str) or not stored.strip():
+        return None
+    pid = stored.strip()
+    try:
+        js_prof.get_profile(CONFIG.data_dir, pid)
+    except js_prof.JustSlicerProfileError:
+        return None
+    return pid
+
+
 def build_just_slicer_profile(
     snapshot: dict | None,
     options: dict | None,
@@ -1092,72 +1109,92 @@ def build_just_slicer_profile(
     threemf_settings: dict | None = None,
     filament_settings: dict | None = None,
     process_settings: dict | None = None,
+    just_slicer_profile: dict | None = None,
 ) -> dict:
-    """Build a ``just-slicer`` JSON profile from Klipper snapshot + process + filament + 3MF + options.
+    """Build a ``just-slicer`` JSON profile from selected just-slicer profile (or fallback Orca presets),
+    Klipper snapshot limits, 3MF print settings, and explicit job options.
 
-    Precedence: last-resort fallback < process preset < filament preset < 3MF print settings <
-    explicit job options, while machine geometry/limits (including filament_diameter,
-    pressure_advance, max_velocity and max_accel when reported) always come from the active
-    printer's Klipper snapshot and cap preset speeds/accelerations.
+    Precedence:
+    - When ``just_slicer_profile`` is provided, it supplies all slicer settings (pinned Orca
+      process/filament presets are NOT used).
+    - When ``just_slicer_profile`` is ``None``, falls back to pinned Orca process + filament presets.
+    - Printer geometry/limits from the active printer's Moonraker Klipper snapshot (bed_x, bed_y,
+      max_height, nozzle_diameter, filament_diameter, pressure_advance, retraction, lifecycle macros)
+      override/cap speeds (max_velocity) and accelerations (max_accel).
+    - Explicit job options (supports, brim, layer_height, infill_density, wall_loops, support_fins)
+      apply last.
     """
     snap = snapshot if isinstance(snapshot, dict) else {}
     opts = options if isinstance(options, dict) else {}
     tmf = threemf_settings if isinstance(threemf_settings, dict) else {}
     fil = filament_settings if isinstance(filament_settings, dict) else {}
     proc = process_settings if isinstance(process_settings, dict) else {}
-    profile: dict = {
-        "flavor": "klipper",
-        "bed_x": float(snap.get("bed_x") or bed_size[0]),
-        "bed_y": float(snap.get("bed_y") or bed_size[1]),
-    }
+    js_selected = just_slicer_profile if isinstance(just_slicer_profile, dict) and just_slicer_profile else None
 
-    # Pinned process preset settings (layers, walls, infill, support, adhesion, seam, etc.)
-    for key in (
-        "layer_height",
-        "first_layer_height",
-        "wall_loops",
-        "line_width",
-        "outer_wall_line_width",
-        "top_shell_layers",
-        "bottom_shell_layers",
-        "top_shell_thickness",
-        "bottom_shell_thickness",
-        "infill_density",
-        "infill_pattern",
-        "infill_angle",
-        "infill_wall_overlap",
-        "enable_support",
-        "support_threshold_angle",
-        "support_line_width",
-        "support_top_z_distance",
-        "support_interface_layers",
-        "brim_width",
-        "skirt_loops",
-        "skirt_distance",
-        "skirt_height_layers",
-        "elephant_foot_compensation",
-        "seam_position",
-        "bridge_flow",
-        "spiral_vase",
-    ):
-        if key in proc and proc[key] is not None:
-            profile[key] = proc[key]
+    if js_selected is not None:
+        profile: dict = {
+            k: js_selected[k]
+            for k in js_prof.PROFILE_KEYS
+            if k in js_selected and js_selected[k] is not None
+        }
+        profile.setdefault("flavor", "klipper")
+        profile["bed_x"] = float(snap.get("bed_x") or profile.get("bed_x") or bed_size[0])
+        profile["bed_y"] = float(snap.get("bed_y") or profile.get("bed_y") or bed_size[1])
+    else:
+        profile = {
+            "flavor": "klipper",
+            "bed_x": float(snap.get("bed_x") or bed_size[0]),
+            "bed_y": float(snap.get("bed_y") or bed_size[1]),
+        }
 
-    for key in (
-        "nozzle_temp",
-        "nozzle_temp_first_layer",
-        "bed_temp",
-        "bed_temp_first_layer",
-        "filament_density",
-        "flow_ratio",
-        "filament_diameter",
-        "fan_min",
-        "fan_max",
-        "fan_disable_first_layers",
-        "pressure_advance",
-    ):
-        if key in fil and fil[key] is not None:
-            profile[key] = fil[key]
+        # Pinned Orca process preset fallback (only when no just-slicer profile is selected)
+        for key in (
+            "layer_height",
+            "first_layer_height",
+            "wall_loops",
+            "line_width",
+            "outer_wall_line_width",
+            "top_shell_layers",
+            "bottom_shell_layers",
+            "top_shell_thickness",
+            "bottom_shell_thickness",
+            "infill_density",
+            "infill_pattern",
+            "infill_angle",
+            "infill_wall_overlap",
+            "enable_support",
+            "support_threshold_angle",
+            "support_line_width",
+            "support_top_z_distance",
+            "support_interface_layers",
+            "brim_width",
+            "skirt_loops",
+            "skirt_distance",
+            "skirt_height_layers",
+            "elephant_foot_compensation",
+            "seam_position",
+            "bridge_flow",
+            "spiral_vase",
+        ):
+            if key in proc and proc[key] is not None:
+                profile[key] = proc[key]
+
+        for key in (
+            "nozzle_temp",
+            "nozzle_temp_first_layer",
+            "bed_temp",
+            "bed_temp_first_layer",
+            "filament_density",
+            "flow_ratio",
+            "filament_diameter",
+            "fan_min",
+            "fan_max",
+            "fan_disable_first_layers",
+            "pressure_advance",
+        ):
+            if key in fil and fil[key] is not None:
+                profile[key] = fil[key]
+
     # Safe, printer-agnostic settings imported from a 3MF (never machine/bed/nozzle/speeds)
     for key in (
         "layer_height",
@@ -1188,6 +1225,7 @@ def build_just_slicer_profile(
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             profile[key] = float(val)
 
+    speed_source = js_selected if js_selected is not None else proc
     max_velocity = snap.get("max_velocity")
     vel_cap = (
         float(max_velocity)
@@ -1195,7 +1233,7 @@ def build_just_slicer_profile(
         else None
     )
     for speed_key, fallback_speed in _JUST_SLICER_FALLBACK_SPEEDS.items():
-        preset_speed = proc.get(speed_key)
+        preset_speed = speed_source.get(speed_key)
         if isinstance(preset_speed, (int, float)) and not isinstance(preset_speed, bool) and preset_speed > 0:
             speed = float(preset_speed)
             profile[speed_key] = min(speed, vel_cap) if vel_cap is not None else speed
@@ -1215,11 +1253,13 @@ def build_just_slicer_profile(
         else None
     )
     for accel_key in _JUST_SLICER_ACCEL_KEYS:
-        preset_accel = proc.get(accel_key)
+        preset_accel = speed_source.get(accel_key)
         if isinstance(preset_accel, (int, float)) and not isinstance(preset_accel, bool) and preset_accel > 0:
             accel = float(preset_accel)
             profile[accel_key] = min(accel, accel_cap) if accel_cap is not None else accel
-    if "accel_default" not in profile and accel_cap is not None:
+        elif js_selected is not None and accel_key in profile and profile[accel_key] == 0:
+            profile[accel_key] = 0.0
+    if (not profile.get("accel_default")) and accel_cap is not None:
         profile["accel_default"] = accel_cap
 
     if opts.get("layer_height") is not None:
@@ -1306,51 +1346,60 @@ def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
     tmf_settings = (
         threemf.read_print_settings(src) if src.suffix.lower() == ".3mf" else {}
     )
+    js_profile_id = job.get("just_slicer_profile") or active_just_slicer_profile_id()
+    js_profile = js_prof.get_profile_values(CONFIG.data_dir, js_profile_id)
     fil_settings: dict = {}
-    fil_path = (paths or {}).get("filament") if isinstance(paths, dict) else None
-    if fil_path is not None:
-        fil_file = Path(fil_path)
-        try:
-            # Pinned copies live inside the job directory (outside orca_datadir);
-            # read them directly before falling back to effective_preset inheritance.
-            raw_fil = json.loads(fil_file.read_text(encoding="utf-8"))
-            if isinstance(raw_fil, dict) and (
-                "nozzle_temperature" in raw_fil or "hot_plate_temp" in raw_fil
-            ):
-                fil_settings = extract_just_slicer_filament(raw_fil)
-            else:
-                fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
-                fil_settings = extract_just_slicer_filament(fil_preset)
-        except Exception:
-            try:
-                fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
-                fil_settings = extract_just_slicer_filament(fil_preset)
-            except Exception:
-                fil_settings = {}
     proc_settings: dict = {}
-    proc_path = (paths or {}).get("process") if isinstance(paths, dict) else None
-    if proc_path is not None:
-        proc_file = Path(proc_path)
-        try:
-            # Pinned copies live inside the job directory (outside orca_datadir)
-            # and are already fully resolved (no ``inherits``).
-            raw_proc = json.loads(proc_file.read_text(encoding="utf-8"))
-            if isinstance(raw_proc, dict) and not raw_proc.get("inherits"):
-                proc_settings = extract_just_slicer_process(raw_proc)
-            else:
-                proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
-                proc_settings = extract_just_slicer_process(proc_preset)
-        except Exception:
+    if js_profile is None:
+        fil_path = (paths or {}).get("filament") if isinstance(paths, dict) else None
+        if fil_path is not None:
+            fil_file = Path(fil_path)
             try:
-                proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
-                proc_settings = extract_just_slicer_process(proc_preset)
+                # Pinned copies live inside the job directory (outside orca_datadir);
+                # read them directly before falling back to effective_preset inheritance.
+                raw_fil = json.loads(fil_file.read_text(encoding="utf-8"))
+                if isinstance(raw_fil, dict) and (
+                    "nozzle_temperature" in raw_fil or "hot_plate_temp" in raw_fil
+                ):
+                    fil_settings = extract_just_slicer_filament(raw_fil)
+                else:
+                    fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
+                    fil_settings = extract_just_slicer_filament(fil_preset)
             except Exception:
-                proc_settings = {}
+                try:
+                    fil_preset = prof.effective_preset(fil_file, "filament", CONFIG.orca_datadir)
+                    fil_settings = extract_just_slicer_filament(fil_preset)
+                except Exception:
+                    fil_settings = {}
+        proc_path = (paths or {}).get("process") if isinstance(paths, dict) else None
+        if proc_path is not None:
+            proc_file = Path(proc_path)
+            try:
+                # Pinned copies live inside the job directory (outside orca_datadir)
+                # and are already fully resolved (no ``inherits``).
+                raw_proc = json.loads(proc_file.read_text(encoding="utf-8"))
+                if isinstance(raw_proc, dict) and not raw_proc.get("inherits"):
+                    proc_settings = extract_just_slicer_process(raw_proc)
+                else:
+                    proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
+                    proc_settings = extract_just_slicer_process(proc_preset)
+            except Exception:
+                try:
+                    proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
+                    proc_settings = extract_just_slicer_process(proc_preset)
+                except Exception:
+                    proc_settings = {}
     effective_opts = dict(options) if isinstance(options, dict) else {}
     if job.get("support_fins") and "support_style" not in effective_opts:
         effective_opts["support_fins"] = True
     profile_data = build_just_slicer_profile(
-        snapshot, effective_opts, CONFIG.bed_size, tmf_settings, fil_settings, proc_settings
+        snapshot,
+        effective_opts,
+        CONFIG.bed_size,
+        tmf_settings,
+        fil_settings,
+        proc_settings,
+        just_slicer_profile=js_profile,
     )
     profile_path = d / "just_slicer_profile.json"
     profile_path.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")
@@ -1392,7 +1441,8 @@ def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
         write_job(jid, status="sliced", elapsed=elapsed, gcode=target.name,
                   gcode_dir="sliced", gcode_bytes=target.stat().st_size, stats=stats,
                   layer_height=(profile_data.get("layer_height") or stats.get("layer_height")),
-                  slicer_backend="just-slicer")
+                  slicer_backend="just-slicer",
+                  just_slicer_profile=js_profile_id if js_profile is not None else None)
     except Exception as exc:  # noqa: BLE001 - surface anything to the UI
         write_job(jid, status="failed", error=f"{type(exc).__name__}: {exc}")
 
@@ -3600,4 +3650,138 @@ def api_preset_delete(kind: str, rel: str):
             {d["rel"] for d in deleted}, CONFIG.printers_file, CONFIG.secret_key_file)
     except Exception:
         pass
+    return {"deleted": deleted, "cleared": cleared}
+
+
+# ---------------------------------------------------------------- just-slicer profiles
+@app.get("/api/just-slicer/profiles")
+def api_just_slicer_profiles():
+    """List built-in and user just-slicer profiles, active selection, and field schema."""
+    rows = js_prof.list_profiles(CONFIG.data_dir)
+    active = active_just_slicer_profile_id()
+    items = [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "builtin": row["builtin"],
+            "editable": row["editable"],
+            "deletable": row["deletable"],
+            "read_only_reason": row["read_only_reason"],
+            "summary": row["summary"],
+        }
+        for row in rows
+    ]
+    return {
+        "profiles": items,
+        "active": active,
+        "schema": js_prof.schema_payload(),
+    }
+
+
+@app.post("/api/just-slicer/profiles", status_code=201)
+@_preset_mutation_locked
+def api_just_slicer_profile_create(body: dict):
+    """Create a new user just-slicer profile (optionally cloned from ``source_id``)."""
+    if not isinstance(body, dict):
+        raise HTTPException(400, "body must be an object")
+    try:
+        created = js_prof.create_profile(
+            CONFIG.data_dir,
+            body.get("name"),
+            source_id=body.get("source_id") or None,
+            values=body.get("values"),
+        )
+    except js_prof.JustSlicerProfileError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    if body.get("select"):
+        document = read_profile_document()
+        document["just_slicer_profile"] = created["id"]
+        write_profile_file(document)
+    return {**created, "schema": js_prof.schema_payload()}
+
+
+@app.post("/api/just-slicer/profiles/select")
+@_preset_mutation_locked
+def api_just_slicer_profile_select(body: dict):
+    """Select the active just-slicer profile (or null/empty to fall back to Orca process preset)."""
+    if not isinstance(body, dict) or "id" not in body:
+        raise HTTPException(422, "expected id")
+    raw_id = body.get("id")
+    if raw_id is None or (isinstance(raw_id, str) and not raw_id.strip()):
+        selected = None
+    elif isinstance(raw_id, str):
+        selected = raw_id.strip()
+        try:
+            js_prof.get_profile(CONFIG.data_dir, selected)
+        except js_prof.JustSlicerProfileError as exc:
+            raise HTTPException(exc.status, exc.detail) from exc
+    else:
+        raise HTTPException(400, "id must be a string or null")
+    document = read_profile_document()
+    if selected is None:
+        document.pop("just_slicer_profile", None)
+    else:
+        document["just_slicer_profile"] = selected
+    write_profile_file(document)
+    return {"ok": True, "active": selected}
+
+
+@app.post("/api/just-slicer/profiles/{profile_id}/duplicate", status_code=201)
+@_preset_mutation_locked
+def api_just_slicer_profile_duplicate(profile_id: str, body: dict | None = None):
+    """Duplicate a built-in or user just-slicer profile into a new editable user profile."""
+    name = body.get("name") if isinstance(body, dict) else None
+    try:
+        created = js_prof.duplicate_profile(CONFIG.data_dir, profile_id, name=name)
+    except js_prof.JustSlicerProfileError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    if isinstance(body, dict) and body.get("select"):
+        document = read_profile_document()
+        document["just_slicer_profile"] = created["id"]
+        write_profile_file(document)
+    return {**created, "schema": js_prof.schema_payload()}
+
+
+@app.get("/api/just-slicer/profiles/{profile_id}")
+def api_just_slicer_profile_get(profile_id: str):
+    """View a single just-slicer profile with all fields and schema."""
+    try:
+        item = js_prof.get_profile(CONFIG.data_dir, profile_id)
+    except js_prof.JustSlicerProfileError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    return {**item, "schema": js_prof.schema_payload()}
+
+
+@app.patch("/api/just-slicer/profiles/{profile_id}")
+@_preset_mutation_locked
+def api_just_slicer_profile_patch(profile_id: str, body: dict):
+    """Update a user just-slicer profile's name and/or values."""
+    if not isinstance(body, dict):
+        raise HTTPException(400, "body must be an object")
+    try:
+        updated = js_prof.update_profile(
+            CONFIG.data_dir,
+            profile_id,
+            name=body.get("name") if "name" in body else None,
+            values=body.get("values") if "values" in body else None,
+        )
+    except js_prof.JustSlicerProfileError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    return {**updated, "schema": js_prof.schema_payload()}
+
+
+@app.delete("/api/just-slicer/profiles/{profile_id}")
+@_preset_mutation_locked
+def api_just_slicer_profile_delete(profile_id: str):
+    """Delete a user just-slicer profile and clear active selection if it was selected."""
+    try:
+        deleted = js_prof.delete_profile(CONFIG.data_dir, profile_id)
+    except js_prof.JustSlicerProfileError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    cleared = False
+    document = read_profile_document()
+    if document.get("just_slicer_profile") == profile_id:
+        document.pop("just_slicer_profile", None)
+        write_profile_file(document)
+        cleared = True
     return {"deleted": deleted, "cleared": cleared}

@@ -1,0 +1,12 @@
+{
+  "flavor": "klipper",
+  "layer_height": 0.2,
+  "first_layer_height": 0.28,
+  "nozzle_temp": 210.0,
+  "nozzle_temp_first_layer": 215.0,
+  "bed_temp": 60.0,
+  "bed_temp_first_layer": 65.0,
+  "fan_disable_first_layers": 1,
+  "retraction_length": 0.8,
+  "pressure_advance": 0.0
+}

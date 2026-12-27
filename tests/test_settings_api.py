@@ -26,8 +26,9 @@ import main
 import printers
 
 VIEW_KEYS = {"id", "name", "url", "ui_url", "api_key_masked", "has_api_key", "selected",
-             "source", "editable", "pairing_editable", "profiles", "created", "updated"}
-TEST_KEYS = {"ok", "state", "webhooks", "error", "url", "ms"}
+             "source", "editable", "pairing_editable", "profiles", "klipper_snapshot",
+             "created", "updated"}
+TEST_KEYS = {"ok", "state", "webhooks", "error", "url", "ms", "klipper_snapshot"}
 MACHINE_REL = "system/Custom/machine/generic-klipper-0.4.json"
 STATUS = {"webhooks": {"state": "ready"}, "print_stats": {"state": "standby"}}
 

@@ -22,6 +22,12 @@ RUN set -eu; \
     chmod 0755 /opt/orca/bin/orca-slicer; \
     rm -f /tmp/OrcaSlicer.AppImage
 
+FROM rust:1.85-slim AS just-slicer
+WORKDIR /src
+COPY slicer/Cargo.toml slicer/Cargo.lock ./
+COPY slicer/crates ./crates
+RUN cargo build --release -p just-slicer-cli --bin just-slicer
+
 FROM node:22.23.4-bookworm@sha256:63538dfe497cc29dfafdda25ada09b46db68a3f4cc205abf1f5d6bf0913f3384 AS pi-cli
 WORKDIR /opt/pi
 COPY pi-cli/package.json pi-cli/package-lock.json ./
@@ -36,6 +42,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DATA_DIR=/data \
     ORCA_BIN=/opt/orca/bin/orca-slicer \
     ORCA_DATADIR=/data/orca-datadir \
+    JUST_SLICER_BIN=/usr/local/bin/just-slicer \
     HOME=/data/home \
     SEED_VERSION=2.5.0-1 \
     PI_CODING_AGENT_DIR=/data/pi-agent \
@@ -60,6 +67,8 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=orca /opt/orca /opt/orca
+COPY --from=just-slicer /src/target/release/just-slicer /usr/local/bin/just-slicer
+RUN just-slicer --version
 
 # node: runtime for the bundled support-fins CLI (app/support_fins.mjs). Pinned by digest, like the
 # OrcaSlicer AppImage above. The digest is the multi-arch index digest for node:22.23.4-bookworm

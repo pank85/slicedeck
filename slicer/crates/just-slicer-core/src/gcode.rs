@@ -1,4 +1,4 @@
-//! Toolpaths -> G-code: absolute-E (M82) Klipper writer (Marlin best-effort) with retraction,
+//! Toolpaths -> G-code: relative-E (M83) Klipper writer (Marlin best-effort) with retraction,
 //! Z-hop, fan and minimum-layer-time handling. Pure function, no I/O.
 
 use crate::profile::{Flavor, Profile};
@@ -193,7 +193,6 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
     let travel_feed = profile.speed_travel * 60.0;
 
     let mut body = String::new();
-    let mut e_current: f64 = 0.0;
     let mut filament_mm: f64 = 0.0;
     let mut print_time_secs: f64 = 0.0;
     let mut current_xy: Option<crate::math::Vec2> = None;
@@ -229,6 +228,8 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
             body.push_str(&substitute_tokens(line, profile));
             body.push('\n');
         }
+        // Re-assert relative extrusion in case custom start G-code / PRINT_START switched to M82.
+        body.push_str("M83\n");
     }
     body.push_str("G92 E0\n");
 
@@ -259,6 +260,8 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 body.push_str(&substitute_layer_tokens(line, profile, layer.index, layer.z));
                 body.push('\n');
             }
+            // Re-assert relative extrusion in case custom layer hook switched to M82.
+            body.push_str("M83\n");
         }
         body.push_str(";LAYER_CHANGE\n");
         body.push_str(&format!(";Z:{:.3}\n", layer.z));
@@ -271,10 +274,9 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
             && !retracted
             && current_xy.is_some();
         if want_layer_retract {
-            e_current -= profile.retraction_length;
             body.push_str(&format!(
                 "G1 E{:.5} F{:.0}\n",
-                e_current,
+                -profile.retraction_length,
                 profile.retraction_speed * 60.0
             ));
             if profile.retraction_speed > 0.0 {
@@ -317,6 +319,7 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 body.push_str(&substitute_layer_tokens(line, profile, layer.index, layer.z));
                 body.push('\n');
             }
+            body.push_str("M83\n");
         }
 
         for (path_idx, path) in layer.paths.iter().enumerate() {
@@ -349,10 +352,9 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 && current_xy.is_some()
                 && travel_dist > RETRACT_MIN_TRAVEL_MM;
             if need_retract {
-                e_current -= profile.retraction_length;
                 body.push_str(&format!(
                     "G1 E{:.5} F{:.0}\n",
-                    e_current,
+                    -profile.retraction_length,
                     profile.retraction_speed * 60.0
                 ));
                 if profile.retraction_speed > 0.0 {
@@ -409,10 +411,9 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     continue;
                 }
                 if retracted {
-                    e_current += profile.retraction_length;
                     body.push_str(&format!(
                         "G1 E{:.5} F{:.0}\n",
-                        e_current,
+                        profile.retraction_length,
                         profile.deretraction_speed * 60.0
                     ));
                     if profile.deretraction_speed > 0.0 {
@@ -430,7 +431,6 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 } else {
                     0.0
                 };
-                e_current += delta_e;
                 if delta_e > 0.0 {
                     filament_mm += delta_e;
                 }
@@ -441,7 +441,7 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     "G1 X{:.3} Y{:.3} E{:.5} F{:.0}\n",
                     dest_pt.x,
                     dest_pt.y,
-                    e_current,
+                    delta_e,
                     effective_speed * 60.0
                 ));
                 prev = dest_pt;
@@ -486,7 +486,7 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
     out.push_str(&format!("; layer_height = {:.3}\n", profile.layer_height));
     out.push_str("G21\n");
     out.push_str("G90\n");
-    out.push_str("M82\n");
+    out.push_str("M83\n");
     out.push_str(&body);
     (out, stats)
 }
@@ -565,24 +565,23 @@ mod tests {
         );
         let layers = vec![make_layer(0, 0.2, 0.2, vec![path])];
         let (gcode, stats) = write_gcode(&layers, &p);
+        assert!(gcode.contains("\nM83\n"), "relative extrusion M83 missing: {}", gcode);
+        assert!(!gcode.contains("\nM82\n"), "absolute extrusion M82 must not be emitted: {}", gcode);
         let lines = extrusion_lines(&gcode);
         assert_eq!(lines.len(), 4, "closed square must have 4 segments: {}", gcode);
         let area = std::f64::consts::PI * (p.filament_diameter / 2.0).powi(2);
         let bead_area = (0.42 - 0.2) * 0.2 + std::f64::consts::PI * 0.1 * 0.1;
         let expected_delta = bead_area * 10.0 * 1.0 * p.flow_ratio / area;
-        let mut prev_e = 0.0;
         for line in &lines {
             assert!(line.contains("F2400"), "feed must be F2400: {}", line);
-            let e = token_f64(line, 'E').expect("extrusion line has E");
-            let delta = e - prev_e;
+            let delta = token_f64(line, 'E').expect("extrusion line has E");
             assert!(
                 (delta - expected_delta).abs() < 1e-4,
-                "delta {} vs expected {} in {}",
+                "relative delta {} vs expected {} in {}",
                 delta,
                 expected_delta,
                 line
             );
-            prev_e = e;
         }
         assert!((stats.filament_mm - expected_delta * 4.0).abs() < 1e-4);
         assert_eq!(stats.layer_count, 1);
@@ -611,19 +610,15 @@ mod tests {
         assert_eq!(e_lines.len(), 2, "expected retract+deretract: {}", gcode);
         let (retract_idx, retract_e) = e_lines[0];
         let (deretract_idx, deretract_e) = e_lines[1];
-        // E before retract is the first segment's E (also a G1 X line).
-        let first_extrusion_e = token_f64(extrusion_lines(&gcode)[0], 'E').expect("E");
         assert!(
-            (first_extrusion_e - retract_e - 0.8).abs() < 1e-4,
-            "retract must drop E by 0.8: {} -> {}",
-            first_extrusion_e,
+            (retract_e + 0.8).abs() < 1e-4,
+            "relative retract must be -0.8: got {}",
             retract_e
         );
         assert!(
-            (deretract_e - first_extrusion_e).abs() < 1e-4,
-            "deretract must restore E: {} vs {}",
-            deretract_e,
-            first_extrusion_e
+            (deretract_e - 0.8).abs() < 1e-4,
+            "relative deretract must be +0.8: got {}",
+            deretract_e
         );
         assert!(retract_idx < deretract_idx);
         // A Z lift above the layer Z must appear between retract and deretract.
@@ -869,6 +864,141 @@ mod tests {
             gcode_top.contains("G0 Z10.000") && !gcode_top.contains("G0 Z10.200"),
             "Z-hop must clamp to max_height: {}",
             gcode_top
+        );
+    }
+
+    #[test]
+    fn j_before_layer_change_g92_e0_and_custom_macros_no_spike() {
+        let mut p = base_profile();
+        p.flow_ratio = 1.0;
+        p.retraction_length = 0.8;
+        p.retraction_speed = 40.0;
+        p.deretraction_speed = 30.0;
+        p.retract_on_layer_change = true;
+        // Simulate custom start/layer G-code that resets E (G92 E0) and even switches to M82.
+        p.start_gcode =
+            "PRINT_START BED={bed_temp_first_layer} EXTRUDER={nozzle_temp_first_layer}\nM82\nG92 E0"
+                .into();
+        p.before_layer_change_gcode =
+            "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}\nM82\nG92 E0".into();
+        p.after_layer_change_gcode =
+            "AFTER_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}\nG92 E0".into();
+        p.end_gcode = Profile::default().end_gcode;
+
+        let sq_a = make_path(
+            Role::OuterWall,
+            &[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)],
+            true,
+            0.42,
+            40.0,
+        );
+        let sq_b = make_path(
+            Role::OuterWall,
+            &[(40.0, 0.0), (60.0, 0.0), (60.0, 20.0), (40.0, 20.0)],
+            true,
+            0.42,
+            40.0,
+        );
+        let layers = vec![
+            make_layer(0, 0.2, 0.2, vec![sq_a.clone(), sq_b.clone()]),
+            make_layer(1, 0.4, 0.2, vec![sq_a.clone(), sq_b.clone()]),
+            make_layer(2, 0.6, 0.2, vec![sq_a, sq_b]),
+        ];
+
+        let (gcode, stats) = write_gcode(&layers, &p);
+
+        let area = std::f64::consts::PI * (p.filament_diameter / 2.0).powi(2);
+        let bead_area = (0.42 - 0.2) * 0.2 + std::f64::consts::PI * 0.1 * 0.1;
+        let expected_seg_delta = bead_area * 20.0 / area;
+
+        // Simulate firmware execution, treating BEFORE_LAYER_CHANGE as also running G92 E0.
+        let mut relative_e = false;
+        let mut e_pos = 0.0_f64;
+        let mut net_physical_e = 0.0_f64;
+        let mut max_pos_delta = 0.0_f64;
+        let mut saw_end_retract = false;
+        let mut in_end_gcode = false;
+
+        for raw in gcode.lines() {
+            let line = raw.split(';').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line == "M400" {
+                in_end_gcode = true;
+            }
+            if line == "M83" {
+                relative_e = true;
+                continue;
+            }
+            if line == "M82" {
+                relative_e = false;
+                continue;
+            }
+            if line.starts_with("G92") || line.starts_with("BEFORE_LAYER_CHANGE") {
+                if let Some(e) = token_f64(line, 'E') {
+                    e_pos = e;
+                } else if line.starts_with("BEFORE_LAYER_CHANGE") {
+                    e_pos = 0.0;
+                }
+                continue;
+            }
+            if line.starts_with("G1 ") {
+                if let Some(e_arg) = token_f64(line, 'E') {
+                    assert!(
+                        relative_e,
+                        "extruder must be in M83 relative mode on move: {}",
+                        line
+                    );
+                    let delta = if relative_e { e_arg } else { e_arg - e_pos };
+                    e_pos += delta;
+                    if in_end_gcode {
+                        assert!(
+                            (delta + 4.0).abs() < 1e-4,
+                            "end_gcode retract must be -4.0mm, got {} on {}",
+                            delta,
+                            line
+                        );
+                        saw_end_retract = true;
+                    } else {
+                        net_physical_e += delta;
+                        if delta > max_pos_delta {
+                            max_pos_delta = delta;
+                        }
+                        if line.contains('X') {
+                            assert!(
+                                (delta - expected_seg_delta).abs() < 1e-4,
+                                "segment delta {} != expected {} on {}",
+                                delta,
+                                expected_seg_delta,
+                                line
+                            );
+                        } else {
+                            assert!(
+                                (delta.abs() - p.retraction_length).abs() < 1e-4,
+                                "retract/deretract delta {} != +/-{} on {}",
+                                delta,
+                                p.retraction_length,
+                                line
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(saw_end_retract, "default end_gcode retract was not observed");
+        assert!(
+            max_pos_delta <= expected_seg_delta.max(p.retraction_length) + 1e-4,
+            "unexpected extrusion spike: max_pos_delta={} vs expected_seg_delta={}",
+            max_pos_delta,
+            expected_seg_delta
+        );
+        assert!(
+            (net_physical_e - stats.filament_mm).abs() < 1e-3,
+            "simulated net physical extrusion {} != stats.filament_mm {}",
+            net_physical_e,
+            stats.filament_mm
         );
     }
 }

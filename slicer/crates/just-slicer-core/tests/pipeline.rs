@@ -177,3 +177,85 @@ fn fins_support_emits_open_blades_and_perforated_interface() {
         "perforated interface should split each fin into multiple snap-off dashes"
     );
 }
+
+#[test]
+fn slice_file_cube_with_before_layer_change_g92_e0_has_no_extrusion_spike() {
+    let mut profile = Profile::default();
+    profile.start_gcode =
+        "PRINT_START BED={bed_temp_first_layer} EXTRUDER={nozzle_temp_first_layer}".into();
+    profile.end_gcode = "PRINT_END".into();
+    profile.before_layer_change_gcode =
+        "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}".into();
+
+    let out = slice_file(Path::new(cube_path()), &profile, &SliceOptions::default())
+        .expect("cube slices with Klipper macros");
+    assert!(out.gcode.contains("\nM83\n"), "M83 must be emitted");
+    assert!(!out.gcode.contains("\nM82\n"), "M82 must not be emitted");
+
+    let mut relative_e = false;
+    let mut e_pos = 0.0_f64;
+    let mut net_e = 0.0_f64;
+    let mut max_single_move_e = 0.0_f64;
+    let mut layer_resets = 0usize;
+
+    for raw in out.gcode.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "M83" {
+            relative_e = true;
+            continue;
+        }
+        if line == "M82" {
+            relative_e = false;
+            continue;
+        }
+        if line.starts_with("BEFORE_LAYER_CHANGE") {
+            // Klipper BEFORE_LAYER_CHANGE macro resets extruder position with G92 E0.
+            e_pos = 0.0;
+            layer_resets += 1;
+            continue;
+        }
+        if line.starts_with("G92") {
+            for tok in line.split_whitespace() {
+                if let Some(v) = tok.strip_prefix('E') {
+                    if let Ok(val) = v.parse::<f64>() {
+                        e_pos = val;
+                    }
+                }
+            }
+            continue;
+        }
+        if line.starts_with("G1 ") {
+            for tok in line.split_whitespace() {
+                if let Some(v) = tok.strip_prefix('E') {
+                    if let Ok(arg) = v.parse::<f64>() {
+                        assert!(relative_e, "expected M83 active on move: {}", line);
+                        let delta = if relative_e { arg } else { arg - e_pos };
+                        e_pos += delta;
+                        net_e += delta;
+                        if delta > max_single_move_e {
+                            max_single_move_e = delta;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(layer_resets, 100);
+    // For a 20mm cube, the longest single move is <= ~28mm (< 2mm filament),
+    // whereas an M82 layer-reset spike would jump by hundreds of mm.
+    assert!(
+        max_single_move_e < 5.0,
+        "layer-reset extrusion spike detected: max_single_move_e={} mm",
+        max_single_move_e
+    );
+    assert!(
+        (net_e - out.stats.filament_mm).abs() < 0.2,
+        "net simulated extrusion {} mm diverged from stats.filament_mm {} mm",
+        net_e,
+        out.stats.filament_mm
+    );
+}

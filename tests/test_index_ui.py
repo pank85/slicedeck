@@ -18,6 +18,19 @@ def page(client) -> str:
     return r.text
 
 
+def test_ai_advice_ui_in_node():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is unavailable")
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run([node, str(root / "tests/test_ai_advice_ui.js")], cwd=root,
+                   check=True, capture_output=True, text=True)
+
+
 def slice_between(page: str, start: str, end: str) -> str:
     """The page text from ``start`` up to the next ``end`` after it."""
     begin = page.index(start)
@@ -875,7 +888,8 @@ def test_the_poller_pauses_on_the_printer_view_like_settings(page):
 # ---------------------------------------------------------------- transfer progress / latest job
 def upload_card(page: str) -> str:
     """The "Slice a model" card — the live surface for the most recent job."""
-    return slice_between(page, '<section class="card" aria-labelledby="uploadTitle">', "</section>")
+    return slice_between(page, '<section class="card" aria-labelledby="uploadTitle">',
+                         '<section class="card" aria-labelledby="profCardTitle">')
 
 
 def test_upload_transfers_with_xmlhttprequest_not_fetch(page):
@@ -1908,6 +1922,7 @@ let profileOptions = {{}};
 let supportFinsAvailable = true;
 let supportFinsUnavailableReason = "";
 function applyPrintOptionsConstraints() {{}}
+function clearAiAdvice() {{}}
 
 let refreshCalls = 0;
 let latestJobs = [];

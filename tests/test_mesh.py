@@ -9,6 +9,7 @@ the header text is irrelevant, only the length arithmetic decides.
 from __future__ import annotations
 
 import struct
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -118,3 +119,84 @@ def test_units_are_not_converted() -> None:
     obj = "\n".join("v %g %g %g" % corner for corner in corners) + "\n"
     box = mesh.parse_obj(obj.encode())
     assert box.size == (100.0, 100.0, 100.0)
+
+
+def test_analyze_mesh_cube() -> None:
+    result = mesh.analyze_mesh(FIXTURES / "cube.stl")
+    assert result["bbox_mm"] == pytest.approx([20, 20, 20])
+    assert result["triangle_count"] == 12
+    assert result["approx_volume_cm3"] == pytest.approx(8)
+    # This fixture has inward-facing winding, corrected by signed volume.
+    assert result["bed_contact_ratio"] == pytest.approx(1 / 6)
+    assert result["overhang_pct"] == pytest.approx(0)
+
+
+def test_analyze_mesh_overhang() -> None:
+    result = mesh.analyze_mesh(FIXTURES / "overhang.stl")
+    assert result["triangle_count"] > 0
+    assert result["overhang_pct"] > 0
+
+
+def test_analyze_mesh_falls_back_when_capped(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "mesh.stl"
+    path.write_bytes(ascii_stl([TRIANGLE]))
+    monkeypatch.setattr(mesh, "_ANALYSIS_MAX_TRIANGLES", 0)
+    result = mesh.analyze_mesh(path)
+    assert result["bbox_mm"] == pytest.approx([6, 6.5, 6.25])
+    assert result["triangle_count"] is None
+    monkeypatch.setattr(mesh, "_ANALYSIS_MAX_BYTES", 1)
+    assert mesh.analyze_mesh(path)["bbox_mm"] is None
+
+
+def test_analyze_mesh_3mf_and_degenerate(tmp_path) -> None:
+    assert all(value is None for value in mesh.analyze_mesh(tmp_path / "x.3mf").values())
+    path = tmp_path / "flat.stl"
+    path.write_bytes(ascii_stl([((0, 0, 0), (0, 0, 0), (0, 0, 0))]))
+    result = mesh.analyze_mesh(path)
+    assert result["triangle_count"] == 1
+    assert result["bed_contact_ratio"] == result["overhang_pct"] == 0
+
+
+def test_analyze_mesh_bed_and_overhang_area(tmp_path) -> None:
+    path = tmp_path / "faces.stl"
+    bed = ((0, 0, -2), (0, 1, -2), (1, 0, -2))
+    raised = ((0, 0, -1), (0, 1, -1), (1, 0, -1))
+    path.write_bytes(binary_stl([bed, raised]))
+    result = mesh.analyze_mesh(path)
+    assert result["bed_contact_ratio"] == pytest.approx(0.5)
+    assert result["overhang_pct"] == pytest.approx(50)
+
+
+def test_analyze_mesh_reversed_winding_matches_cube(tmp_path) -> None:
+    vertices = list(mesh._ascii_stl_points((FIXTURES / "cube.stl").read_bytes()))
+    triangles = [(vertices[i], vertices[i + 2], vertices[i + 1])
+                 for i in range(0, len(vertices), 3)]
+    path = tmp_path / "outward.stl"
+    for encode in (ascii_stl, binary_stl):
+        path.write_bytes(encode(triangles))
+        assert mesh.analyze_mesh(path) == pytest.approx(mesh.analyze_mesh(FIXTURES / "cube.stl"))
+
+
+def test_analyze_mesh_ascii_cap_keeps_full_bounds(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "many.stl"
+    path.write_bytes(ascii_stl([TRIANGLE, ((-10, -20, -30),) * 3]))
+    monkeypatch.setattr(mesh, "_ANALYSIS_MAX_TRIANGLES", 1)
+    result = mesh.analyze_mesh(path)
+    assert result["bbox_mm"] == pytest.approx([17, 28.5, 39.25])
+    assert result["triangle_count"] is None
+    assert result["approx_volume_cm3"] is None
+
+
+@pytest.mark.parametrize("suffix,line", [("stl", b"vertex 1 2 3\n"), ("obj", b"v 1 2 3\n")])
+def test_ascii_analysis_does_not_materialize_all_vertices(tmp_path, monkeypatch, suffix, line) -> None:
+    path = tmp_path / ("many." + suffix)
+    path.write_bytes(line * 100_002)
+    monkeypatch.setattr(mesh, "_ANALYSIS_MAX_TRIANGLES", 1)
+    tracemalloc.start()
+    try:
+        result = mesh.analyze_mesh(path)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert result["bbox_mm"] == [0, 0, 0]
+    assert peak < 4_000_000

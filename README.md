@@ -232,6 +232,8 @@ Every variable has a working default, and a printer can arrive entirely through 
 | `KEEP_JOBS` | `25` | job directories kept before the oldest are pruned |
 | `SLICE_TIMEOUT` | `900` | seconds before a slice is killed |
 | `SUPPORT_FINS_TIMEOUT` | `300` | seconds one support-fins run may take (runs are serialised) |
+| `AI_ADVICE_TIMEOUT` | `60` | seconds allowed for an AI advice Pi process; positive number |
+| `PI_BIN` | `/opt/pi/node_modules/.bin/pi` | Pi executable used for AI advice |
 | `BED_SIZE` | `220x220` | clamps imported machine presets |
 | `PORT` | `8088` | web UI port inside the container |
 
@@ -242,8 +244,14 @@ Every variable, the datadir layout and the seeding rules: [docs/configuration.md
 `GET /api/health` · `/api/printer` · `/api/ui` · `/api/jobs` · `/api/support-fins` · `/api/printers`
 · `/api/profile` (with `POST /api/upload`, `POST /api/jobs/{id}/slice`, `GET /api/jobs/{id}/preview`,
 `POST /api/jobs/{id}/reslice`, `PATCH /api/jobs/{id}/settings`, `POST /api/jobs/{id}/scale`,
-`POST /api/jobs/{id}/scale/reset`, `POST /api/jobs/{id}/print`, printer CRUD and selection, profile import/select). Full surface with
+`POST /api/jobs/{id}/scale/reset`, `POST /api/jobs/{id}/print`, `POST /api/jobs/{id}/ai-advice`, printer CRUD and selection, profile import/select). Full surface with
 status codes and error bodies: [docs/api.md](docs/api.md).
+
+Ask AI sends job geometry and mesh analysis, selected profile summaries, compatible process names,
+and the selected printer's saved Klipper snapshot to the configured Pi model provider. Do not request
+advice if that information should not leave your network. Advice is optional and must be applied in
+the UI; it does not itself change print options or start a print. Configure a model through AI Terminal
+(`/login`). See [configuration](docs/configuration.md#ai-advice) for details.
 
 ## Troubleshooting
 

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import printers
 
-VERSION = "2.6.0"  # single source of truth; the CI workflow reads it from this file
+VERSION = "2.7.0"  # single source of truth; the CI workflow reads it from this file
 
 DEFAULTS: dict[str, str] = {
     "PRINTER_URL": "http://127.0.0.1:7125",
@@ -32,6 +32,7 @@ DEFAULTS: dict[str, str] = {
     "KEEP_JOBS": "25",
     "SLICE_TIMEOUT": "900",
     "SUPPORT_FINS_TIMEOUT": "300",
+    "AI_ADVICE_TIMEOUT": "60",
     "BED_SIZE": "220x220",
     "ENV_PRINTER_NAME": "Default (environment)",
     "PRINTER_UI_URL": "",
@@ -67,6 +68,7 @@ class Config:
     keep_jobs: int
     slice_timeout: int
     support_fins_timeout: float  # SUPPORT_FINS_TIMEOUT: seconds one support-fins run may take
+    ai_advice_timeout: float
     bed_size: tuple[float, float]
     machine_slot: str | None    # raw MACHINE_SLOT, or None when unset/blank
     # new (T2): UI-managed printers + mountable sliced output
@@ -226,6 +228,7 @@ def load_config(env: Mapping[str, str] | None = None, *, printer_seed_required: 
         slice_timeout=_positive_int("SLICE_TIMEOUT", _value(source, "SLICE_TIMEOUT")),
         support_fins_timeout=_positive_float(
             "SUPPORT_FINS_TIMEOUT", _value(source, "SUPPORT_FINS_TIMEOUT")),
+        ai_advice_timeout=_positive_float("AI_ADVICE_TIMEOUT", _value(source, "AI_ADVICE_TIMEOUT")),
         bed_size=parse_bed_size(_value(source, "BED_SIZE")),
         # a blank MACHINE_SLOT means "no override", so imports fall back to the
         # datadir default machine preset

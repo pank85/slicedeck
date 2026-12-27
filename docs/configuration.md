@@ -1,7 +1,7 @@
 # Configuration
 
-`app/config.py` is the single source of truth: it is the only module that reads `os.environ`
-(`config.py:1-10`), and every other module uses `config.load_config()`. Defaults below are the values
+`app/config.py` supplies the main application configuration. Pi advice also reads `PI_BIN` directly
+from the environment. Defaults below are the values
 in `DEFAULTS` (`config.py:23`) and in the `source.get(...)` branches of `load_config`
 (`config.py:123`).
 
@@ -23,6 +23,8 @@ environment; it is never printed or logged.
 | `KEEP_JOBS` | `25` | finished job directories retained before the oldest are pruned | positive integer |
 | `SLICE_TIMEOUT` | `900` | seconds before a slice is killed | positive integer |
 | `SUPPORT_FINS_TIMEOUT` | `300` | seconds one support-fins run may take (`node app/support_fins.mjs …`). Fin runs are serialised, so a second finned upload waits for the first | positive number; fractions allowed. `0`, negatives, `nan`, `inf` and garbage are startup errors (`_positive_float`, `config.py:143`) |
+| `AI_ADVICE_TIMEOUT` | `60` | seconds allowed for one Pi advice process | positive finite number; fractions allowed |
+| `PI_BIN` | `/opt/pi/node_modules/.bin/pi` | Pi executable used for AI advice | executable path; read directly by `app/ai_advice.py` |
 | `BED_SIZE` | `220x220` | bed size used to clamp an imported machine's `printable_area` | `WxH`, both finite and > 0 |
 | `MACHINE_SLOT` | *(unset)* | optional override of the machine preset the slicer loads: a path inside the datadir | blank = "no override"; a bad override is an error in both states. With no override and no machine preset in the datadir: **A** raises `ProfileError` (`no machine preset found in <datadir> (set MACHINE_SLOT)`), **B** resolves to `None` → `409 no_printer_profile` on actions |
 | `SLICED_DIR` | `$DATA_DIR/sliced` | mountable output directory for finished gcode | `~` / `$VAR` expanded |
@@ -33,6 +35,19 @@ environment; it is never printed or logged.
 
 `docker-compose.yml` also forwards `SLICED_DIR` (default `/sliced`, the second mount) and reads
 `PORT` for the published port.
+
+### AI advice
+
+`POST /api/jobs/{jid}/ai-advice` checks the request origin and invokes Pi with tools and session
+storage disabled. Configure a model in AI Terminal with `/login`. Missing Pi or model configuration
+returns 503; an advice execution or validation failure returns 502. The timeout bounds the Pi
+process, not time spent waiting for an available advice slot.
+
+The model provider receives job geometry and mesh analysis, selected profile summaries, compatible
+process names, and the selected printer's saved Klipper snapshot (plus available 3MF process/rewrite
+and plate metadata). These can reveal details about your models and printer; use advice only if you
+are comfortable sending that context to the configured provider. The model file itself is not sent.
+Advice does not automatically apply options or start a print; review it in the UI first.
 
 ### The PRINTER_URL / MOONRAKER_API_KEY pairing
 

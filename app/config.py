@@ -20,7 +20,7 @@ from pathlib import Path
 
 import printers
 
-VERSION = "2.6.0"  # single source of truth; the CI workflow reads it from this file
+VERSION = "2.7.0"  # single source of truth; the CI workflow reads it from this file
 
 DEFAULTS: dict[str, str] = {
     "PRINTER_URL": "http://127.0.0.1:7125",

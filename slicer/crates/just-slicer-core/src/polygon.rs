@@ -347,28 +347,30 @@ pub fn distance_to_regions(regions: &[Region], p: Vec2) -> f64 {
     best
 }
 
-/// True when the open segment `(a, b)` properly crosses segment `(c, d)`
-/// strictly in the interior of `(a, b)` (ignoring endpoint touches).
+/// True when the open segment `(a, b)` properly crosses or collinearly overlaps
+/// segment `(c, d)` in the interior of `(a, b)` (ignoring endpoint touches at `a` or `b`).
 pub fn segments_intersect_interior(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     let min_ax = a.x.min(b.x);
     let max_ax = a.x.max(b.x);
     let min_cx = c.x.min(d.x);
     let max_cx = c.x.max(d.x);
-    if max_ax < min_cx - 1e-6 || max_cx < min_ax - 1e-6 {
+    if max_ax < min_cx - 1e-4 || max_cx < min_ax - 1e-4 {
         return false;
     }
     let min_ay = a.y.min(b.y);
     let max_ay = a.y.max(b.y);
     let min_cy = c.y.min(d.y);
     let max_cy = c.y.max(d.y);
-    if max_ay < min_cy - 1e-6 || max_cy < min_ay - 1e-6 {
+    if max_ay < min_cy - 1e-4 || max_cy < min_ay - 1e-4 {
         return false;
     }
     let r = b - a;
     let s = d - c;
     let denom = r.cross(s);
     if denom.abs() < 1e-12 {
-        return false;
+        // Collinear / parallel: check if an interior point of (a, b) lies on (c, d).
+        let mid = (a + b) * 0.5;
+        return point_segment_dist(mid, c, d) < 1e-3;
     }
     let ca = c - a;
     let t = ca.cross(s) / denom;

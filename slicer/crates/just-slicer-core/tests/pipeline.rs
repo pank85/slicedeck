@@ -316,7 +316,7 @@ fn crosshatch_pattern_parses_as_lines_and_smart_zhop_avoids_infill_hops() {
         retracts
     );
     assert!(
-        z_moves <= 550,
+        z_moves <= 750,
         "too many Z moves on single-island cube: {}",
         z_moves
     );

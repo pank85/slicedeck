@@ -347,6 +347,87 @@ pub fn distance_to_regions(regions: &[Region], p: Vec2) -> f64 {
     best
 }
 
+/// True when the open segment `(a, b)` properly crosses segment `(c, d)`
+/// strictly in the interior of `(a, b)` (ignoring endpoint touches).
+pub fn segments_intersect_interior(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let min_ax = a.x.min(b.x);
+    let max_ax = a.x.max(b.x);
+    let min_cx = c.x.min(d.x);
+    let max_cx = c.x.max(d.x);
+    if max_ax < min_cx - 1e-6 || max_cx < min_ax - 1e-6 {
+        return false;
+    }
+    let min_ay = a.y.min(b.y);
+    let max_ay = a.y.max(b.y);
+    let min_cy = c.y.min(d.y);
+    let max_cy = c.y.max(d.y);
+    if max_ay < min_cy - 1e-6 || max_cy < min_ay - 1e-6 {
+        return false;
+    }
+    let r = b - a;
+    let s = d - c;
+    let denom = r.cross(s);
+    if denom.abs() < 1e-12 {
+        return false;
+    }
+    let ca = c - a;
+    let t = ca.cross(s) / denom;
+    let u = ca.cross(r) / denom;
+    t > 1e-4 && t < 1.0 - 1e-4 && u >= -1e-6 && u <= 1.0 + 1e-6
+}
+
+fn poly_edges_crossed(poly: &Poly, a: Vec2, b: Vec2) -> bool {
+    let n = poly.pts.len();
+    if n < 2 {
+        return false;
+    }
+    let (min, max) = poly.bbox();
+    if a.x.max(b.x) < min.x - 1e-6
+        || a.x.min(b.x) > max.x + 1e-6
+        || a.y.max(b.y) < min.y - 1e-6
+        || a.y.min(b.y) > max.y + 1e-6
+    {
+        return false;
+    }
+    for i in 0..n {
+        if segments_intersect_interior(a, b, poly.pts[i], poly.pts[(i + 1) % n]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when the straight travel segment from `a` to `b` stays entirely inside
+/// a single island region without crossing its outer perimeter or any hole.
+pub fn segment_stays_inside_same_region(regions: &[Region], a: Vec2, b: Vec2) -> bool {
+    let mid = (a + b) * 0.5;
+    for r in regions {
+        let (min, max) = r.outer.bbox();
+        if a.x < min.x - 1e-3
+            || a.x > max.x + 1e-3
+            || a.y < min.y - 1e-3
+            || a.y > max.y + 1e-3
+            || b.x < min.x - 1e-3
+            || b.x > max.x + 1e-3
+            || b.y < min.y - 1e-3
+            || b.y > max.y + 1e-3
+        {
+            continue;
+        }
+        if !r.contains(mid) || !r.contains(a) || !r.contains(b) {
+            continue;
+        }
+        if poly_edges_crossed(&r.outer, a, b) {
+            continue;
+        }
+        if r.holes.iter().any(|h| poly_edges_crossed(h, a, b)) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// Rotate points by angle (radians).
 pub fn rotate(p: Vec2, cos: f64, sin: f64) -> Vec2 {
     Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos)

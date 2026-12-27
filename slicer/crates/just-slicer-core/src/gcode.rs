@@ -1,11 +1,14 @@
 //! Toolpaths -> G-code: relative-E (M83) Klipper writer (Marlin best-effort) with retraction,
 //! Z-hop, fan and minimum-layer-time handling. Pure function, no I/O.
 
+use crate::math::Vec2;
+use crate::polygon::{segment_stays_inside_same_region, segments_intersect_interior};
 use crate::profile::{Flavor, Profile};
 use crate::toolpath::{Path, Role, ToolLayer};
 use std::f64::consts::PI;
 
 const RETRACT_MIN_TRAVEL_MM: f64 = 2.0;
+const INFILL_NO_RETRACT_MAX_TRAVEL_MM: f64 = 15.0;
 const ZHOP_ALWAYS_TRAVEL_MM: f64 = 8.0;
 
 fn effective_z_hop_height(layer_thickness: f64, profile: &Profile) -> f64 {
@@ -16,17 +19,99 @@ fn effective_z_hop_height(layer_thickness: f64, profile: &Profile) -> f64 {
     (layer_thickness * 2.0).clamp(0.4, upper)
 }
 
-fn is_risky_role(role: &Role) -> bool {
-    matches!(
-        role,
-        Role::Support | Role::SupportInterface | Role::TopShell | Role::Infill | Role::Bridge
-    )
+fn segment_crosses_wall_paths(paths: &[Path], a: Vec2, b: Vec2) -> bool {
+    for p in paths {
+        if !matches!(p.role, Role::OuterWall | Role::InnerWall) || p.pts.len() < 2 {
+            continue;
+        }
+        for pair in p.pts.windows(2) {
+            if segments_intersect_interior(a, b, pair[0], pair[1]) {
+                return true;
+            }
+        }
+        if p.closed && segments_intersect_interior(a, b, p.pts[p.pts.len() - 1], p.pts[0]) {
+            return true;
+        }
+    }
+    false
 }
 
-fn should_z_hop(travel_dist: f64, prev_role: Option<&Role>, next_role: &Role) -> bool {
-    travel_dist >= ZHOP_ALWAYS_TRAVEL_MM
-        || is_risky_role(next_role)
-        || prev_role.map_or(false, is_risky_role)
+fn should_retract(
+    travel_dist: f64,
+    prev_role: Option<Role>,
+    next_role: Role,
+    stays_in_island: Option<bool>,
+    crosses_wall: bool,
+) -> bool {
+    if travel_dist <= RETRACT_MIN_TRAVEL_MM {
+        return false;
+    }
+    // No retract for short travels inside the same island's infill.
+    if prev_role == Some(Role::Infill)
+        && next_role == Role::Infill
+        && stays_in_island == Some(true)
+        && !crosses_wall
+        && travel_dist <= INFILL_NO_RETRACT_MAX_TRAVEL_MM
+    {
+        return false;
+    }
+    true
+}
+
+fn should_z_hop(
+    travel_dist: f64,
+    prev_role: Option<Role>,
+    next_role: Role,
+    stays_in_island: Option<bool>,
+    crosses_wall: bool,
+) -> bool {
+    match stays_in_island {
+        // Real sliced layers with island geometry: hop ONLY when the travel
+        // crosses a perimeter/wall or leaves the object.
+        Some(inside_same_island) => !inside_same_island || crosses_wall,
+        // Synthetic layers without island polygons: fall back to wall/support/distance rules.
+        None => {
+            if crosses_wall
+                || matches!(next_role, Role::Support | Role::SupportInterface)
+                || matches!(prev_role, Some(Role::Support | Role::SupportInterface))
+            {
+                return true;
+            }
+            if prev_role == Some(Role::Infill) && next_role == Role::Infill {
+                return false;
+            }
+            travel_dist >= ZHOP_ALWAYS_TRAVEL_MM
+        }
+    }
+}
+
+fn feature_accel(role: Role, layer_index: usize, profile: &Profile) -> f64 {
+    if layer_index == 0 && profile.accel_first_layer > 0.0 {
+        return profile.accel_first_layer;
+    }
+    let specific = match role {
+        Role::OuterWall => profile.accel_outer_wall,
+        Role::InnerWall => profile.accel_inner_wall,
+        Role::Infill => profile.accel_infill,
+        Role::TopShell | Role::BottomShell => profile.accel_top,
+        _ => 0.0,
+    };
+    if specific > 0.0 {
+        specific
+    } else {
+        profile.accel_default
+    }
+}
+
+fn travel_accel(layer_index: usize, profile: &Profile) -> f64 {
+    if layer_index == 0 && profile.accel_first_layer > 0.0 {
+        return profile.accel_first_layer;
+    }
+    if profile.accel_travel > 0.0 {
+        profile.accel_travel
+    } else {
+        profile.accel_default
+    }
 }
 
 fn clamped_hop_z(base_z: f64, hop: f64, max_height: f64) -> f64 {
@@ -200,6 +285,7 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
     let mut retracted = false;
     let mut hop_pending = false;
     let mut current_fan: f64 = 0.0;
+    let mut current_accel: f64 = 0.0;
     let mut last_role: Option<Role> = None;
 
     // Klipper adaptive bed mesh / exclude_object: define printed footprint BEFORE start_gcode
@@ -328,6 +414,7 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
             }
             let effective_speed = effective_speeds[layer_pos][path_idx];
 
+            let prev_role = last_role;
             if last_role != Some(path.role) {
                 body.push_str(&format!(";TYPE:{:?}\n", path.role));
                 last_role = Some(path.role);
@@ -344,13 +431,28 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 current_fan = fan_pct;
             }
 
-            // Travel to path start, with retraction / Z-hop sequencing.
+            // Travel to path start, with smart retraction / Z-hop sequencing.
             let dest = path.pts[0];
             let travel_dist = current_xy.map(|cur| cur.dist(dest)).unwrap_or(0.0);
+            let (stays_in_island, crosses_wall) = if let Some(cur) = current_xy {
+                if travel_dist > RETRACT_MIN_TRAVEL_MM {
+                    let inside = if layer.regions.is_empty() {
+                        None
+                    } else {
+                        Some(segment_stays_inside_same_region(&layer.regions, cur, dest))
+                    };
+                    let cw = segment_crosses_wall_paths(&layer.paths, cur, dest);
+                    (inside, cw)
+                } else {
+                    (None, false)
+                }
+            } else {
+                (None, false)
+            };
             let need_retract = !retracted
                 && profile.retraction_length > 0.0
                 && current_xy.is_some()
-                && travel_dist > RETRACT_MIN_TRAVEL_MM;
+                && should_retract(travel_dist, prev_role, path.role, stays_in_island, crosses_wall);
             if need_retract {
                 body.push_str(&format!(
                     "G1 E{:.5} F{:.0}\n",
@@ -361,7 +463,9 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     print_time_secs += profile.retraction_length / profile.retraction_speed;
                 }
                 retracted = true;
-                if profile.z_hop && should_z_hop(travel_dist, last_role.as_ref(), &path.role) {
+                if profile.z_hop
+                    && should_z_hop(travel_dist, prev_role, path.role, stays_in_island, crosses_wall)
+                {
                     let cur_z = current_z.unwrap_or(layer.z);
                     let hop = effective_z_hop_height(layer.thickness, profile);
                     let target_z = clamped_hop_z(cur_z, hop, profile.max_height);
@@ -374,6 +478,11 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                         hop_pending = true;
                     }
                 }
+            }
+            let t_accel = travel_accel(layer.index, profile);
+            if t_accel > 0.0 && (t_accel - current_accel).abs() > 1e-3 && travel_dist > 1e-6 {
+                body.push_str(&format!("M204 S{:.0}\n", t_accel));
+                current_accel = t_accel;
             }
             body.push_str(&format!(
                 "G0 X{:.3} Y{:.3} F{:.0}\n",
@@ -396,6 +505,12 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                 hop_pending = false;
             }
 
+            let f_accel = feature_accel(path.role, layer.index, profile);
+            if f_accel > 0.0 && (f_accel - current_accel).abs() > 1e-3 {
+                body.push_str(&format!("M204 S{:.0}\n", f_accel));
+                current_accel = f_accel;
+            }
+
             // Extrusion segments.
             let mut destinations: Vec<crate::math::Vec2> =
                 Vec::with_capacity(path.pts.len());
@@ -403,6 +518,10 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
             if path.closed {
                 destinations.push(path.pts[0]);
             }
+            // Rounded-stadium bead cross-section (matches OrcaSlicer / PrusaSlicer),
+            // avoiding the ~12% over-extrusion of a rectangular w*h model.
+            let bead_area = (path.width - layer.thickness).max(0.0) * layer.thickness
+                + PI * (layer.thickness * 0.5) * (layer.thickness * 0.5);
             let mut prev = dest;
             for dest_pt in destinations {
                 let seg_len = prev.dist(dest_pt);
@@ -422,10 +541,6 @@ pub fn write_gcode(layers: &[ToolLayer], profile: &Profile) -> (String, GcodeSta
                     }
                     retracted = false;
                 }
-                // Rounded-stadium bead cross-section (matches OrcaSlicer / PrusaSlicer),
-                // avoiding the ~12% over-extrusion of a rectangular w*h model.
-                let bead_area = (path.width - layer.thickness).max(0.0) * layer.thickness
-                    + PI * (layer.thickness * 0.5) * (layer.thickness * 0.5);
                 let delta_e = if filament_area > 0.0 {
                     bead_area * seg_len * path.flow * profile.flow_ratio / filament_area
                 } else {
@@ -521,6 +636,7 @@ mod tests {
             z,
             thickness,
             paths,
+            regions: Vec::new(),
         }
     }
 
@@ -781,6 +897,7 @@ mod tests {
             z: 0.28,
             thickness: 0.28,
             paths: Vec::new(),
+            regions: Vec::new(),
         }];
         let (gcode, _) = write_gcode(&layers, &p);
         assert!(!gcode.contains("M190 S"), "PRINT_START must skip built-in M190");
@@ -813,6 +930,7 @@ mod tests {
                 flow: 1.0,
                 fan: None,
             }],
+            regions: Vec::new(),
         }];
         let (gcode, _) = write_gcode(&layers, &p);
         let def_pos = gcode
@@ -1000,6 +1118,176 @@ mod tests {
             net_physical_e,
             stats.filament_mm
         );
+    }
+
+    #[test]
+    fn k_smart_zhop_skips_retract_and_hop_inside_same_island_infill() {
+        use crate::polygon::{Poly, Region};
+        let mut p = base_profile();
+        p.retraction_length = 0.8;
+        p.retraction_speed = 40.0;
+        p.deretraction_speed = 30.0;
+        p.z_hop = true;
+        p.z_hop_height = 0.4;
+
+        let island = Region {
+            outer: Poly {
+                pts: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(40.0, 0.0),
+                    Vec2::new(40.0, 40.0),
+                    Vec2::new(0.0, 40.0),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        // Short 5mm travel between two infill lines inside the same island -> NO retract, NO Z-hop.
+        let inf1 = make_path(Role::Infill, &[(5.0, 5.0), (20.0, 5.0)], false, 0.45, 100.0);
+        let inf2 = make_path(Role::Infill, &[(20.0, 10.0), (5.0, 10.0)], false, 0.45, 100.0);
+        let layer = ToolLayer {
+            index: 1,
+            z: 0.4,
+            thickness: 0.2,
+            paths: vec![inf1, inf2],
+            regions: vec![island.clone()],
+        };
+        let (gcode, _) = write_gcode(&[layer], &p);
+        let retracts = gcode.lines().filter(|l| l.starts_with("G1 E-")).count();
+        let hops = gcode.lines().filter(|l| l.starts_with("G0 Z0.800")).count();
+        assert_eq!(retracts, 0, "short same-island infill travel must not retract: {}", gcode);
+        assert_eq!(hops, 0, "short same-island infill travel must not Z-hop: {}", gcode);
+
+        // Long 20mm travel inside same island's infill -> retracts, but still NO Z-hop (no wall crossed).
+        let inf_a = make_path(Role::Infill, &[(5.0, 5.0), (10.0, 5.0)], false, 0.45, 100.0);
+        let inf_b = make_path(Role::Infill, &[(30.0, 5.0), (35.0, 5.0)], false, 0.45, 100.0);
+        let layer_long = ToolLayer {
+            index: 1,
+            z: 0.4,
+            thickness: 0.2,
+            paths: vec![inf_a, inf_b],
+            regions: vec![island],
+        };
+        let (gcode_long, _) = write_gcode(&[layer_long], &p);
+        let retracts_long = gcode_long.lines().filter(|l| l.starts_with("G1 E-")).count();
+        let hops_long = gcode_long.lines().filter(|l| l.starts_with("G0 Z0.800")).count();
+        assert_eq!(retracts_long, 1, "long same-island infill travel should retract: {}", gcode_long);
+        assert_eq!(hops_long, 0, "same-island infill travel must not Z-hop: {}", gcode_long);
+    }
+
+    #[test]
+    fn l_smart_zhop_hops_when_crossing_perimeter_or_leaving_island() {
+        use crate::polygon::{Poly, Region};
+        let mut p = base_profile();
+        p.retraction_length = 0.8;
+        p.retraction_speed = 40.0;
+        p.deretraction_speed = 30.0;
+        p.z_hop = true;
+        p.z_hop_height = 0.4;
+
+        // 1) Two separate islands: travel leaves island 1 -> retract + Z-hop.
+        let r1 = Region {
+            outer: Poly {
+                pts: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(15.0, 0.0),
+                    Vec2::new(15.0, 15.0),
+                    Vec2::new(0.0, 15.0),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let r2 = Region {
+            outer: Poly {
+                pts: vec![
+                    Vec2::new(20.0, 0.0),
+                    Vec2::new(35.0, 0.0),
+                    Vec2::new(35.0, 15.0),
+                    Vec2::new(20.0, 15.0),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let layer_two = ToolLayer {
+            index: 1,
+            z: 0.4,
+            thickness: 0.2,
+            paths: vec![
+                make_path(Role::Infill, &[(2.0, 5.0), (13.0, 5.0)], false, 0.45, 100.0),
+                make_path(Role::Infill, &[(22.0, 5.0), (33.0, 5.0)], false, 0.45, 100.0),
+            ],
+            regions: vec![r1, r2],
+        };
+        let (gcode_two, _) = write_gcode(&[layer_two], &p);
+        assert_eq!(gcode_two.lines().filter(|l| l.starts_with("G1 E-")).count(), 1);
+        assert!(
+            gcode_two.contains("G0 Z0.800"),
+            "cross-island travel must Z-hop: {}",
+            gcode_two
+        );
+
+        // 2) Single island with a hole in the middle: travel crosses hole perimeter -> retract + Z-hop.
+        let r_hole = Region {
+            outer: Poly {
+                pts: vec![
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(30.0, 0.0),
+                    Vec2::new(30.0, 30.0),
+                    Vec2::new(0.0, 30.0),
+                ],
+            },
+            holes: vec![Poly {
+                pts: vec![
+                    Vec2::new(10.0, 10.0),
+                    Vec2::new(10.0, 20.0),
+                    Vec2::new(20.0, 20.0),
+                    Vec2::new(20.0, 10.0),
+                ],
+            }],
+        };
+        let layer_hole = ToolLayer {
+            index: 1,
+            z: 0.4,
+            thickness: 0.2,
+            paths: vec![
+                make_path(Role::Infill, &[(2.0, 15.0), (8.0, 15.0)], false, 0.45, 100.0),
+                make_path(Role::Infill, &[(22.0, 15.0), (28.0, 15.0)], false, 0.45, 100.0),
+            ],
+            regions: vec![r_hole],
+        };
+        let (gcode_hole, _) = write_gcode(&[layer_hole], &p);
+        assert_eq!(gcode_hole.lines().filter(|l| l.starts_with("G1 E-")).count(), 1);
+        assert!(
+            gcode_hole.contains("G0 Z0.800"),
+            "travel crossing hole perimeter must Z-hop: {}",
+            gcode_hole
+        );
+    }
+
+    #[test]
+    fn m_emits_m204_accelerations_when_configured() {
+        let mut p = base_profile();
+        p.accel_default = 1000.0;
+        p.accel_first_layer = 500.0;
+        p.accel_outer_wall = 800.0;
+        let l0 = make_layer(
+            0,
+            0.2,
+            0.2,
+            vec![make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0)],
+        );
+        let l1 = make_layer(
+            1,
+            0.4,
+            0.2,
+            vec![
+                make_path(Role::OuterWall, &[(0.0, 0.0), (10.0, 0.0)], false, 0.42, 40.0),
+                make_path(Role::Infill, &[(2.0, 2.0), (8.0, 2.0)], false, 0.45, 100.0),
+            ],
+        );
+        let (gcode, _) = write_gcode(&[l0, l1], &p);
+        assert!(gcode.contains("M204 S500\n"), "first layer accel missing: {}", gcode);
+        assert!(gcode.contains("M204 S800\n"), "outer wall accel missing: {}", gcode);
+        assert!(gcode.contains("M204 S1000\n"), "default/infill accel missing: {}", gcode);
     }
 }
 

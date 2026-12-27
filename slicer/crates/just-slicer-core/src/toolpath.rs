@@ -35,6 +35,8 @@ pub struct ToolLayer {
     pub z: f64,
     pub thickness: f64,
     pub paths: Vec<Path>,
+    /// Sliced island regions for this layer (used for smart Z-hop perimeter/island checks).
+    pub regions: Vec<Region>,
 }
 
 fn path(role: Role, pts: Vec<Vec2>, closed: bool, width: f64, speed: f64) -> Path {
@@ -540,31 +542,38 @@ pub fn build_toolpaths(
 
         if !infill_regions.is_empty() && p.infill_density > 0.0 && !p.spiral_vase {
             let spacing = p.line_width / p.infill_density;
-            let mut fills: Vec<Path> = match p.infill_pattern {
-                InfillPattern::Lines => scan_infill(
-                    &infill_regions,
-                    spacing,
-                    p.infill_angle + (idx % 2) as f64 * 90.0,
-                    Role::Infill,
-                    p.line_width,
-                    p.speed_infill,
-                ),
-                InfillPattern::Grid => {
-                    let mut v = scan_infill(&infill_regions, spacing, p.infill_angle, Role::Infill, p.line_width, p.speed_infill);
-                    v.extend(scan_infill(&infill_regions, spacing, p.infill_angle + 90.0, Role::Infill, p.line_width, p.speed_infill));
-                    v
-                }
-                InfillPattern::Triangles => scan_infill(
-                    &infill_regions,
-                    spacing,
-                    p.infill_angle + (idx % 3) as f64 * 60.0,
-                    Role::Infill,
-                    p.line_width,
-                    p.speed_infill,
-                ),
-                InfillPattern::Gyroid => gyroid_infill(&infill_regions, spacing, layer.z, p.line_width, p.speed_infill),
-                InfillPattern::Concentric => concentric_infill(&infill_regions, spacing, p.line_width, p.speed_infill),
-            };
+            // Generate infill per island region so each island's infill is printed
+            // contiguously without ping-ponging across gaps between islands.
+            let mut fills: Vec<Path> = Vec::new();
+            for reg in &infill_regions {
+                let reg_slice = std::slice::from_ref(reg);
+                let mut reg_fills: Vec<Path> = match p.infill_pattern {
+                    InfillPattern::Lines => scan_infill(
+                        reg_slice,
+                        spacing,
+                        p.infill_angle + (idx % 2) as f64 * 90.0,
+                        Role::Infill,
+                        p.line_width,
+                        p.speed_infill,
+                    ),
+                    InfillPattern::Grid => {
+                        let mut v = scan_infill(reg_slice, spacing, p.infill_angle, Role::Infill, p.line_width, p.speed_infill);
+                        v.extend(scan_infill(reg_slice, spacing, p.infill_angle + 90.0, Role::Infill, p.line_width, p.speed_infill));
+                        v
+                    }
+                    InfillPattern::Triangles => scan_infill(
+                        reg_slice,
+                        spacing,
+                        p.infill_angle + (idx % 3) as f64 * 60.0,
+                        Role::Infill,
+                        p.line_width,
+                        p.speed_infill,
+                    ),
+                    InfillPattern::Gyroid => gyroid_infill(reg_slice, spacing, layer.z, p.line_width, p.speed_infill),
+                    InfillPattern::Concentric => concentric_infill(reg_slice, spacing, p.line_width, p.speed_infill),
+                };
+                fills.append(&mut reg_fills);
+            }
             // exposed patches already got solid lines above; drop sparse
             // segments landing on them so the area is not extruded twice
             fills.retain(|f| {
@@ -615,7 +624,13 @@ pub fn build_toolpaths(
             }
         }
 
-        out.push(ToolLayer { index: idx, z: layer.z, thickness: layer.thickness, paths });
+        out.push(ToolLayer {
+            index: idx,
+            z: layer.z,
+            thickness: layer.thickness,
+            paths,
+            regions: layer.regions.clone(),
+        });
     }
     out
 }

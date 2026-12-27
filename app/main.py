@@ -2456,6 +2456,74 @@ def api_job(jid: str):
         return _job_capabilities(read_job(jid))
 
 
+@app.post("/api/jobs/{jid}/ai-advice")
+def api_job_ai_advice(jid: str, request: Request):
+    from terminal import is_same_origin
+    import ai_advice
+
+    if not is_same_origin(request.headers.get("origin"), request.headers.get("host")):
+        raise HTTPException(403, "Invalid origin")
+    model_file = None
+    model_name = None
+    analysis = {key: None for key in ("bbox_mm", "triangle_count", "approx_volume_cm3",
+                                       "bed_contact_ratio", "overhang_pct")}
+    with STAGE_LOCK:
+        job = read_job(jid)
+        if not _multi_plate(job):
+            try:
+                model = _canonical_model(jid, job)
+                model_file = os.fdopen(os.open(model, os.O_RDONLY | os.O_NOFOLLOW), "rb")
+                model_name = model.name
+            except (HTTPException, OSError):
+                pass
+        info = job.get("threemf")
+        info = {k: info[k] for k in ("process", "rewrite") if k in info} if isinstance(info, dict) else None
+        snapshot = job.get("pinned_presets") or job.get("profile_snapshot") or {}
+        options = snapshot.get("options", {}) if isinstance(snapshot, dict) else {}
+        options = options if isinstance(options, dict) else {}
+        job_context = {"geometry_mm": None, "mesh": analysis, "threemf": info,
+                       "options": {key: options[key] for key in
+                                   ("supports", "brim", "auto_orient", "shrink_to_fit")
+                                   if type(options.get(key)) is bool},
+                       "support_fins": bool(job.get("support_fins")),
+                       "pending_support_fins": bool(job.get("pending_support_fins"))}
+        if isinstance(job.get("plate"), dict):
+            job_context["plate"] = {k: job["plate"][k] for k in ("index", "count") if k in job["plate"]}
+    if model_file is not None:
+        try:
+            with model_file, tempfile.TemporaryDirectory() as temp_dir:
+                # Keep the opened inode even if the staged job is deleted or replaced.
+                data = model_file.read(preview.MAX_BYTES + 1)
+                if len(data) <= preview.MAX_BYTES:
+                    model_copy = Path(temp_dir) / model_name
+                    model_copy.write_bytes(data)
+                    if model_copy.suffix.lower() in mesh.MEASURABLE_SUFFIXES:
+                        analysis = mesh.analyze_mesh(model_copy)
+                        job_context["mesh"] = analysis
+                        job_context["geometry_mm"] = analysis.get("bbox_mm")
+                    else:
+                        job_context["geometry_mm"] = preview.geometry_capability(model_copy).get("size")
+        except (OSError, mesh.MeshError):
+            pass
+    with DERIVED_LOCK:
+        selection = partial_selection()
+        summaries = {kind: prof.summarise(path, kind, CONFIG.orca_datadir)
+                     for kind, path in selection.items() if kind in ("machine", "process", "filament")}
+        rows = prof.list_presets(CONFIG.orca_datadir)["process"]
+        compatible = prof.filter_process_by_machine(rows, summaries.get("machine"))
+    selected_id = STORE.selected_id()
+    snapshot = STORE.get_klipper_snapshot(selected_id) if selected_id else None
+    context = {"job": job_context, "profiles": summaries,
+               "compatible_processes": [row["name"] for row in compatible if isinstance(row.get("name"), str)],
+               "klipper_snapshot": snapshot}
+    try:
+        return ai_advice.get_advice(context, timeout=CONFIG.ai_advice_timeout)
+    except ai_advice.AdviceUnavailable as exc:
+        raise HTTPException(503, "Configure a model in AI Terminal via /login") from exc
+    except ai_advice.AdviceError as exc:
+        raise HTTPException(502, "AI advice unavailable") from exc
+
+
 @app.get("/api/jobs/{jid}/layers")
 def api_job_layers(jid: str):
     job = read_job(jid)

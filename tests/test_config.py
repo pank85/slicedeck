@@ -261,7 +261,7 @@ def test_env_example_lists_only_known_variables():
         "PRINTER_URL", "MOONRAKER_API_KEY", "MOONRAKER_ROOT", "PORT", "DATA_DIR",
         "ORCA_BIN", "ORCA_DATADIR", "MAX_UPLOAD_MB", "KEEP_JOBS", "SLICE_TIMEOUT",
         "SUPPORT_FINS_TIMEOUT", "BED_SIZE", "MACHINE_SLOT", "SLICED_DIR", "PRINTERS_FILE", "SECRET_KEY_FILE",
-        "ENV_PRINTER_NAME", "PRINTER_UI_URL",
+        "ENV_PRINTER_NAME", "PRINTER_UI_URL", "AI_ADVICE_TIMEOUT", "PI_BIN",
     }
     env_path = ROOT / ".env.example"
     keys = []

@@ -107,6 +107,7 @@ def test_build_just_slicer_profile_maps_snapshot_and_caps_speeds():
         "nozzle_diameter": 0.6,
         "filament_diameter": 1.75,
         "max_velocity": 70.0,
+        "max_accel": 1500.0,
         "pressure_advance": 0.03,
         "retraction_length": 0.6,
     }
@@ -117,13 +118,151 @@ def test_build_just_slicer_profile_maps_snapshot_and_caps_speeds():
     assert profile["nozzle_diameter"] == 0.6
     assert profile["pressure_advance"] == 0.03
     assert profile["retraction_length"] == 0.6
+    # Without a process preset, speeds are derived from printer max_velocity and capped by it
     assert profile["speed_travel"] == 70.0
-    assert profile["speed_infill"] == 70.0
-    assert profile["speed_outer_wall"] == 40.0
+    assert profile["speed_infill"] == pytest.approx(56.0)
+    assert profile["speed_outer_wall"] == pytest.approx(35.0)
+    assert profile["accel_default"] == 1500.0
     assert profile["layer_height"] == 0.24
     assert profile["infill_density"] == pytest.approx(0.2)
     assert profile["enable_support"] is True
     assert profile["wall_loops"] == 3
+
+
+def test_extract_just_slicer_process_maps_pinned_preset():
+    preset = {
+        "layer_height": "0.2",
+        "initial_layer_print_height": "0.2",
+        "wall_loops": "2",
+        "line_width": "0.46",
+        "outer_wall_line_width": "0.42",
+        "top_shell_layers": "4",
+        "bottom_shell_layers": "4",
+        "top_shell_thickness": "0.8",
+        "bottom_shell_thickness": "0",
+        "sparse_infill_density": "10%",
+        "sparse_infill_pattern": "crosshatch",
+        "infill_direction": "45",
+        "infill_wall_overlap": "15%",
+        "outer_wall_speed": "180",
+        "inner_wall_speed": "180",
+        "sparse_infill_speed": "250",
+        "top_surface_speed": "50",
+        "travel_speed": "150",
+        "initial_layer_speed": "30",
+        "bridge_speed": "100",
+        "support_speed": "50",
+        "ironing_speed": "20",
+        "default_acceleration": "2500",
+        "outer_wall_acceleration": "1000",
+        "inner_wall_acceleration": "2000",
+        "top_surface_acceleration": "2500",
+        "travel_acceleration": "2500",
+        "initial_layer_acceleration": "500",
+        "seam_position": "aligned",
+        "skirt_loops": "0",
+        "brim_width": "0",
+        "enable_support": "0",
+    }
+    got = main.extract_just_slicer_process(preset)
+    assert got["layer_height"] == 0.2
+    assert got["first_layer_height"] == 0.2
+    assert got["wall_loops"] == 2
+    assert got["infill_density"] == pytest.approx(0.10)
+    assert got["infill_pattern"] == "lines"
+    assert got["infill_wall_overlap"] == pytest.approx(0.46 * 0.15, abs=1e-4)
+    assert got["speed_outer_wall"] == 180.0
+    assert got["speed_inner_wall"] == 180.0
+    assert got["speed_infill"] == 250.0
+    assert got["speed_top"] == 50.0
+    assert got["speed_travel"] == 150.0
+    assert got["speed_first_layer"] == 30.0
+    assert got["accel_default"] == 2500.0
+    assert got["accel_outer_wall"] == 1000.0
+    assert got["accel_inner_wall"] == 2000.0
+    assert got["accel_first_layer"] == 500.0
+    assert got["seam_position"] == "aligned"
+    assert got["skirt_loops"] == 0
+    assert got["enable_support"] is False
+
+
+def test_build_just_slicer_profile_caps_process_speeds_and_accel_and_fallback():
+    proc = main.extract_just_slicer_process({
+        "layer_height": "0.2",
+        "wall_loops": "2",
+        "sparse_infill_density": "10%",
+        "sparse_infill_pattern": "crosshatch",
+        "outer_wall_speed": "180",
+        "inner_wall_speed": "180",
+        "sparse_infill_speed": "250",
+        "top_surface_speed": "50",
+        "travel_speed": "300",
+        "initial_layer_speed": "30",
+        "default_acceleration": "2500",
+        "outer_wall_acceleration": "1000",
+        "inner_wall_acceleration": "2000",
+        "initial_layer_acceleration": "500",
+    })
+    snap = {"bed_x": 238.0, "bed_y": 239.0, "max_velocity": 250.0, "max_accel": 1000.0}
+    prof = main.build_just_slicer_profile(snap, {}, (220.0, 220.0), {}, {}, proc)
+    # Preset values preserved and capped by printer limits (NOT hardcoded 40/60/80)
+    assert prof["infill_density"] == pytest.approx(0.10)
+    assert prof["infill_pattern"] == "lines"
+    assert prof["wall_loops"] == 2
+    assert prof["speed_outer_wall"] == 180.0
+    assert prof["speed_inner_wall"] == 180.0
+    assert prof["speed_infill"] == 250.0
+    assert prof["speed_travel"] == 250.0  # capped from 300 by max_velocity=250
+    assert prof["speed_top"] == 50.0
+    assert prof["speed_first_layer"] == 30.0
+    assert prof["accel_default"] == 1000.0  # capped from 2500
+    assert prof["accel_outer_wall"] == 1000.0
+    assert prof["accel_inner_wall"] == 1000.0  # capped from 2000
+    assert prof["accel_first_layer"] == 500.0  # below cap, preserved
+
+    # Last-resort fallback speeds ONLY when neither preset nor printer limits exist
+    fallback = main.build_just_slicer_profile(None, {}, (220.0, 220.0), {}, {}, {})
+    for key, val in main._JUST_SLICER_FALLBACK_SPEEDS.items():
+        assert fallback[key] == val
+    assert "accel_default" not in fallback
+
+
+def test_refresh_klipper_snapshot_caches_and_falls_back_when_offline(tmp_path, monkeypatch):
+    store = printers.load_printers(tmp_path / "printers.json")
+    p = store.add("eder", "http://172.16.0.61:7125", "secret")
+    monkeypatch.setattr(main, "STORE", store)
+
+    live_snap = {
+        "fetched_at": "2026-12-27T15:00:00+00:00",
+        "bed_x": 238.0,
+        "bed_y": 239.0,
+        "max_velocity": 250.0,
+        "max_accel": 1000.0,
+    }
+
+    class FakeClientOnline:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def klipper_snapshot(self):
+            return dict(live_snap)
+
+    class FakeClientOffline:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def klipper_snapshot(self):
+            raise moonraker.MoonrakerUnreachable("offline")
+
+    monkeypatch.setattr(moonraker, "MoonrakerClient", FakeClientOnline)
+    got = main.refresh_klipper_snapshot(p.id)
+    assert got == live_snap
+    assert store.get_klipper_snapshot(p.id) == live_snap
+
+    # Printer goes offline -> falls back to persisted snapshot in printers.json
+    monkeypatch.setattr(moonraker, "MoonrakerClient", FakeClientOffline)
+    cached = main.refresh_klipper_snapshot(p.id)
+    assert cached == live_snap
 
 
 def test_config_slicer_backend_validation():
@@ -285,4 +424,23 @@ def test_klipper_macro_detection_and_autowire():
     assert prof["end_gcode"] == "PRINT_END"
     assert prof["before_layer_change_gcode"] == "BEFORE_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
     assert prof["after_layer_change_gcode"] == "AFTER_LAYER_CHANGE LAYER={layer_num} HEIGHT={layer_z}"
+
+
+def test_build_just_slicer_profile_explicit_brim_overrides_zero_process_brim():
+    proc_zero = main.extract_just_slicer_process({"brim_width": "0"})
+    assert proc_zero["brim_width"] == 0.0
+
+    # Explicit brim=True must set default 5.0mm even when process preset sets brim_width=0.0
+    prof_on = main.build_just_slicer_profile({}, {"brim": True}, (220.0, 220.0), {}, {}, proc_zero)
+    assert prof_on["brim_width"] == 5.0
+
+    # Explicit brim=True must preserve a positive brim_width from process preset
+    proc_pos = main.extract_just_slicer_process({"brim_width": "8"})
+    prof_keep = main.build_just_slicer_profile({}, {"brim": True}, (220.0, 220.0), {}, {}, proc_pos)
+    assert prof_keep["brim_width"] == 8.0
+
+    # Explicit brim=False still forces brim_width=0.0
+    prof_off = main.build_just_slicer_profile({}, {"brim": False}, (220.0, 220.0), {}, {}, proc_pos)
+    assert prof_off["brim_width"] == 0.0
+
 

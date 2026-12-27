@@ -82,6 +82,14 @@ pub struct Profile {
     pub speed_bridge: f64,
     pub speed_support: f64,
     pub speed_ironing: f64,
+    // accelerations (mm/s^2; 0 = unset / leave firmware default)
+    pub accel_default: f64,
+    pub accel_outer_wall: f64,
+    pub accel_inner_wall: f64,
+    pub accel_infill: f64,
+    pub accel_top: f64,
+    pub accel_travel: f64,
+    pub accel_first_layer: f64,
     // bridging / overhang
     pub bridge_flow: f64,
     pub bridge_fan: f64,
@@ -172,6 +180,13 @@ impl Default for Profile {
             speed_bridge: 25.0,
             speed_support: 60.0,
             speed_ironing: 15.0,
+            accel_default: 0.0,
+            accel_outer_wall: 0.0,
+            accel_inner_wall: 0.0,
+            accel_infill: 0.0,
+            accel_top: 0.0,
+            accel_travel: 0.0,
+            accel_first_layer: 0.0,
             bridge_flow: 1.0,
             bridge_fan: 100.0,
             overhang_speed_factor: 0.6,
@@ -265,7 +280,7 @@ impl Profile {
             "grid" => InfillPattern::Grid,
             "triangles" => InfillPattern::Triangles,
             "concentric" => InfillPattern::Concentric,
-            "lines" => InfillPattern::Lines,
+            "lines" | "line" | "rectilinear" | "alignedrectilinear" | "crosshatch" => InfillPattern::Lines,
             _ => InfillPattern::Gyroid,
         };
         p.infill_angle = f(&j, "infill_angle", p.infill_angle);
@@ -279,6 +294,13 @@ impl Profile {
         p.speed_bridge = f(&j, "speed_bridge", p.speed_bridge);
         p.speed_support = f(&j, "speed_support", p.speed_support);
         p.speed_ironing = f(&j, "speed_ironing", p.speed_ironing);
+        p.accel_default = f(&j, "accel_default", p.accel_default).max(0.0);
+        p.accel_outer_wall = f(&j, "accel_outer_wall", p.accel_outer_wall).max(0.0);
+        p.accel_inner_wall = f(&j, "accel_inner_wall", p.accel_inner_wall).max(0.0);
+        p.accel_infill = f(&j, "accel_infill", p.accel_infill).max(0.0);
+        p.accel_top = f(&j, "accel_top", p.accel_top).max(0.0);
+        p.accel_travel = f(&j, "accel_travel", p.accel_travel).max(0.0);
+        p.accel_first_layer = f(&j, "accel_first_layer", p.accel_first_layer).max(0.0);
         p.bridge_flow = f(&j, "bridge_flow", p.bridge_flow);
         p.bridge_fan = f(&j, "bridge_fan", p.bridge_fan);
         p.overhang_speed_factor = f(&j, "overhang_speed_factor", p.overhang_speed_factor);

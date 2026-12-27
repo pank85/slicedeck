@@ -406,6 +406,11 @@ def parse_klipper_snapshot(
     max_accel = _positive_float(toolhead.get("max_accel")) or _positive_float(
         printer_cfg.get("max_accel")
     )
+    max_z_velocity = _positive_float(printer_cfg.get("max_z_velocity"))
+    max_z_accel = _positive_float(printer_cfg.get("max_z_accel"))
+    square_corner_velocity = _positive_float(
+        toolhead.get("square_corner_velocity")
+    ) or _positive_float(printer_cfg.get("square_corner_velocity"))
     pressure_advance = _nonneg_float(extruder.get("pressure_advance"))
     if pressure_advance is None:
         pressure_advance = _nonneg_float(extruder_cfg.get("pressure_advance"))
@@ -448,6 +453,9 @@ def parse_klipper_snapshot(
         ("filament_diameter", filament_diameter),
         ("max_velocity", max_velocity),
         ("max_accel", max_accel),
+        ("max_z_velocity", max_z_velocity),
+        ("max_z_accel", max_z_accel),
+        ("square_corner_velocity", square_corner_velocity),
         ("pressure_advance", pressure_advance),
         ("retraction_length", _nonneg_float(retraction_cfg.get("retract_length"))),
         ("retraction_speed", _positive_float(retraction_cfg.get("retract_speed"))),

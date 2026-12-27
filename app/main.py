@@ -827,7 +827,9 @@ def run_slice(jid: str) -> None:
         write_job(jid, status="failed", error=f"profile: {type(exc).__name__}: {exc}")
 
 
-_JUST_SLICER_DEFAULT_SPEEDS = {
+# Last-resort fallback speeds used ONLY when neither a process preset nor
+# printer motion limits (Klipper snapshot max_velocity) are available.
+_JUST_SLICER_FALLBACK_SPEEDS = {
     "speed_outer_wall": 40.0,
     "speed_inner_wall": 60.0,
     "speed_infill": 80.0,
@@ -838,6 +840,30 @@ _JUST_SLICER_DEFAULT_SPEEDS = {
     "speed_support": 60.0,
     "speed_ironing": 15.0,
 }
+
+# Proportional speed ratios derived from printer max_velocity when no process
+# preset specifies speeds.
+_JUST_SLICER_VELOCITY_RATIOS = {
+    "speed_travel": (1.0, None),
+    "speed_infill": (0.8, None),
+    "speed_inner_wall": (0.7, None),
+    "speed_support": (0.6, None),
+    "speed_outer_wall": (0.5, None),
+    "speed_top": (0.35, None),
+    "speed_bridge": (0.3, None),
+    "speed_first_layer": (0.25, 30.0),
+    "speed_ironing": (0.15, 20.0),
+}
+
+_JUST_SLICER_ACCEL_KEYS = (
+    "accel_default",
+    "accel_outer_wall",
+    "accel_inner_wall",
+    "accel_infill",
+    "accel_top",
+    "accel_travel",
+    "accel_first_layer",
+)
 
 
 SLICER_BACKENDS = ("orca", "just-slicer")
@@ -917,28 +943,206 @@ def extract_just_slicer_filament(preset: dict | None) -> dict:
     return out
 
 
+def _first_raw(value: object) -> object:
+    if isinstance(value, (list, tuple)):
+        return value[0] if value else None
+    return value
+
+
+def _first_bool(value: object) -> bool | None:
+    raw = _first_raw(value)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return raw != 0
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("1", "true", "yes"):
+            return True
+        if text in ("0", "false", "no"):
+            return False
+    return None
+
+
+def _first_fraction(value: object) -> float | None:
+    raw = _first_raw(value)
+    if isinstance(raw, bool) or raw is None:
+        return None
+    text = str(raw).strip()
+    is_pct = text.endswith("%")
+    num = _first_number(raw)
+    if num is None:
+        return None
+    frac = num / 100.0 if (is_pct or num > 1.0) else num
+    return max(0.0, min(1.0, frac))
+
+
+def extract_just_slicer_process(preset: dict | None) -> dict:
+    """Map an Orca process preset dict onto ``just-slicer`` profile keys."""
+    if not isinstance(preset, dict):
+        return {}
+    out: dict = {}
+
+    pos_floats = (
+        ("layer_height", "layer_height"),
+        ("initial_layer_print_height", "first_layer_height"),
+        ("line_width", "line_width"),
+        ("outer_wall_line_width", "outer_wall_line_width"),
+        ("support_threshold_angle", "support_threshold_angle"),
+        ("support_line_width", "support_line_width"),
+        ("bridge_flow", "bridge_flow"),
+        # Speeds (mm/s)
+        ("outer_wall_speed", "speed_outer_wall"),
+        ("inner_wall_speed", "speed_inner_wall"),
+        ("sparse_infill_speed", "speed_infill"),
+        ("top_surface_speed", "speed_top"),
+        ("travel_speed", "speed_travel"),
+        ("initial_layer_speed", "speed_first_layer"),
+        ("bridge_speed", "speed_bridge"),
+        ("support_speed", "speed_support"),
+        ("ironing_speed", "speed_ironing"),
+        # Accelerations (mm/s^2)
+        ("default_acceleration", "accel_default"),
+        ("outer_wall_acceleration", "accel_outer_wall"),
+        ("inner_wall_acceleration", "accel_inner_wall"),
+        ("sparse_infill_acceleration", "accel_infill"),
+        ("top_surface_acceleration", "accel_top"),
+        ("travel_acceleration", "accel_travel"),
+        ("initial_layer_acceleration", "accel_first_layer"),
+    )
+    for src_key, dst_key in pos_floats:
+        num = _first_number(preset.get(src_key))
+        if num is not None and num > 0.0:
+            out[dst_key] = num
+
+    nonneg_floats = (
+        ("top_shell_thickness", "top_shell_thickness"),
+        ("bottom_shell_thickness", "bottom_shell_thickness"),
+        ("support_top_z_distance", "support_top_z_distance"),
+        ("brim_width", "brim_width"),
+        ("skirt_distance", "skirt_distance"),
+        ("elefant_foot_compensation", "elephant_foot_compensation"),
+        ("elephant_foot_compensation", "elephant_foot_compensation"),
+        ("infill_direction", "infill_angle"),
+    )
+    for src_key, dst_key in nonneg_floats:
+        num = _first_number(preset.get(src_key))
+        if num is not None and num >= 0.0:
+            out[dst_key] = num
+
+    int_map = (
+        ("wall_loops", "wall_loops", 1),
+        ("top_shell_layers", "top_shell_layers", 0),
+        ("bottom_shell_layers", "bottom_shell_layers", 0),
+        ("support_interface_top_layers", "support_interface_layers", 0),
+        ("skirt_loops", "skirt_loops", 0),
+        ("skirt_height", "skirt_height_layers", 0),
+    )
+    for src_key, dst_key, minimum in int_map:
+        num = _first_number(preset.get(src_key))
+        if num is not None:
+            out[dst_key] = max(minimum, int(round(num)))
+
+    raw_density = preset.get("sparse_infill_density")
+    if raw_density is None:
+        raw_density = preset.get("infill_density")
+    density = _first_fraction(raw_density)
+    if density is not None:
+        out["infill_density"] = density
+
+    raw_pat = _first_raw(preset.get("sparse_infill_pattern") or preset.get("infill_pattern"))
+    if isinstance(raw_pat, str) and raw_pat.strip():
+        pat_key = raw_pat.strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+        mapped = threemf._INFILL_PATTERN_MAP.get(pat_key)
+        if mapped:
+            out["infill_pattern"] = mapped
+
+    raw_overlap = _first_raw(preset.get("infill_wall_overlap"))
+    if raw_overlap is not None and not isinstance(raw_overlap, bool):
+        text = str(raw_overlap).strip()
+        num = _first_number(raw_overlap)
+        if num is not None and num >= 0.0:
+            if text.endswith("%"):
+                lw = out.get("line_width", 0.45)
+                out["infill_wall_overlap"] = round(lw * (num / 100.0), 4)
+            else:
+                out["infill_wall_overlap"] = num
+
+    raw_seam = _first_raw(preset.get("seam_position"))
+    if isinstance(raw_seam, str):
+        seam = raw_seam.strip().lower()
+        if seam in ("aligned", "back", "random", "nearest"):
+            out["seam_position"] = seam
+
+    for src_key, dst_key in (
+        ("enable_support", "enable_support"),
+        ("spiral_mode", "spiral_vase"),
+    ):
+        flag = _first_bool(preset.get(src_key))
+        if flag is not None:
+            out[dst_key] = flag
+
+    return out
+
+
 def build_just_slicer_profile(
     snapshot: dict | None,
     options: dict | None,
     bed_size: tuple[float, float],
     threemf_settings: dict | None = None,
     filament_settings: dict | None = None,
+    process_settings: dict | None = None,
 ) -> dict:
-    """Build a ``just-slicer`` JSON profile from Klipper snapshot + filament + 3MF + job options.
+    """Build a ``just-slicer`` JSON profile from Klipper snapshot + process + filament + 3MF + options.
 
-    Precedence: built-in defaults < filament preset < 3MF print settings < explicit job options,
-    while machine geometry/limits (including filament_diameter and pressure_advance when reported)
-    always come from the active printer's Klipper snapshot.
+    Precedence: last-resort fallback < process preset < filament preset < 3MF print settings <
+    explicit job options, while machine geometry/limits (including filament_diameter,
+    pressure_advance, max_velocity and max_accel when reported) always come from the active
+    printer's Klipper snapshot and cap preset speeds/accelerations.
     """
     snap = snapshot if isinstance(snapshot, dict) else {}
     opts = options if isinstance(options, dict) else {}
     tmf = threemf_settings if isinstance(threemf_settings, dict) else {}
     fil = filament_settings if isinstance(filament_settings, dict) else {}
+    proc = process_settings if isinstance(process_settings, dict) else {}
     profile: dict = {
         "flavor": "klipper",
         "bed_x": float(snap.get("bed_x") or bed_size[0]),
         "bed_y": float(snap.get("bed_y") or bed_size[1]),
     }
+
+    # Pinned process preset settings (layers, walls, infill, support, adhesion, seam, etc.)
+    for key in (
+        "layer_height",
+        "first_layer_height",
+        "wall_loops",
+        "line_width",
+        "outer_wall_line_width",
+        "top_shell_layers",
+        "bottom_shell_layers",
+        "top_shell_thickness",
+        "bottom_shell_thickness",
+        "infill_density",
+        "infill_pattern",
+        "infill_angle",
+        "infill_wall_overlap",
+        "enable_support",
+        "support_threshold_angle",
+        "support_line_width",
+        "support_top_z_distance",
+        "support_interface_layers",
+        "brim_width",
+        "skirt_loops",
+        "skirt_distance",
+        "skirt_height_layers",
+        "elephant_foot_compensation",
+        "seam_position",
+        "bridge_flow",
+        "spiral_vase",
+    ):
+        if key in proc and proc[key] is not None:
+            profile[key] = proc[key]
+
     for key in (
         "nozzle_temp",
         "nozzle_temp_first_layer",
@@ -985,13 +1189,38 @@ def build_just_slicer_profile(
             profile[key] = float(val)
 
     max_velocity = snap.get("max_velocity")
-    cap = (
+    vel_cap = (
         float(max_velocity)
         if isinstance(max_velocity, (int, float)) and not isinstance(max_velocity, bool) and max_velocity > 0
         else None
     )
-    for speed_key, default_speed in _JUST_SLICER_DEFAULT_SPEEDS.items():
-        profile[speed_key] = min(default_speed, cap) if cap is not None else default_speed
+    for speed_key, fallback_speed in _JUST_SLICER_FALLBACK_SPEEDS.items():
+        preset_speed = proc.get(speed_key)
+        if isinstance(preset_speed, (int, float)) and not isinstance(preset_speed, bool) and preset_speed > 0:
+            speed = float(preset_speed)
+            profile[speed_key] = min(speed, vel_cap) if vel_cap is not None else speed
+        elif vel_cap is not None:
+            ratio, hard_cap = _JUST_SLICER_VELOCITY_RATIOS[speed_key]
+            derived = round(vel_cap * ratio, 3)
+            if hard_cap is not None:
+                derived = min(derived, hard_cap)
+            profile[speed_key] = min(derived, vel_cap)
+        else:
+            profile[speed_key] = fallback_speed
+
+    max_accel = snap.get("max_accel")
+    accel_cap = (
+        float(max_accel)
+        if isinstance(max_accel, (int, float)) and not isinstance(max_accel, bool) and max_accel > 0
+        else None
+    )
+    for accel_key in _JUST_SLICER_ACCEL_KEYS:
+        preset_accel = proc.get(accel_key)
+        if isinstance(preset_accel, (int, float)) and not isinstance(preset_accel, bool) and preset_accel > 0:
+            accel = float(preset_accel)
+            profile[accel_key] = min(accel, accel_cap) if accel_cap is not None else accel
+    if "accel_default" not in profile and accel_cap is not None:
+        profile["accel_default"] = accel_cap
 
     if opts.get("layer_height") is not None:
         try:
@@ -1008,7 +1237,7 @@ def build_just_slicer_profile(
         profile["enable_support"] = bool(opts["enable_support"])
     elif opts.get("supports") is not None:
         profile["enable_support"] = bool(opts["supports"])
-    if opts.get("brim") is True and "brim_width" not in profile:
+    if opts.get("brim") is True and float(profile.get("brim_width") or 0.0) <= 0.0:
         profile["brim_width"] = 5.0
     elif opts.get("brim") is False:
         profile["brim_width"] = 0.0
@@ -1098,11 +1327,30 @@ def _run_slice_just_slicer(jid, job, d, src, out, paths, options):
                 fil_settings = extract_just_slicer_filament(fil_preset)
             except Exception:
                 fil_settings = {}
+    proc_settings: dict = {}
+    proc_path = (paths or {}).get("process") if isinstance(paths, dict) else None
+    if proc_path is not None:
+        proc_file = Path(proc_path)
+        try:
+            # Pinned copies live inside the job directory (outside orca_datadir)
+            # and are already fully resolved (no ``inherits``).
+            raw_proc = json.loads(proc_file.read_text(encoding="utf-8"))
+            if isinstance(raw_proc, dict) and not raw_proc.get("inherits"):
+                proc_settings = extract_just_slicer_process(raw_proc)
+            else:
+                proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
+                proc_settings = extract_just_slicer_process(proc_preset)
+        except Exception:
+            try:
+                proc_preset = prof.effective_preset(proc_file, "process", CONFIG.orca_datadir)
+                proc_settings = extract_just_slicer_process(proc_preset)
+            except Exception:
+                proc_settings = {}
     effective_opts = dict(options) if isinstance(options, dict) else {}
     if job.get("support_fins") and "support_style" not in effective_opts:
         effective_opts["support_fins"] = True
     profile_data = build_just_slicer_profile(
-        snapshot, effective_opts, CONFIG.bed_size, tmf_settings, fil_settings
+        snapshot, effective_opts, CONFIG.bed_size, tmf_settings, fil_settings, proc_settings
     )
     profile_path = d / "just_slicer_profile.json"
     profile_path.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")

@@ -259,3 +259,65 @@ fn slice_file_cube_with_before_layer_change_g92_e0_has_no_extrusion_spike() {
         out.stats.filament_mm
     );
 }
+
+#[test]
+fn crosshatch_pattern_parses_as_lines_and_smart_zhop_avoids_infill_hops() {
+    use just_slicer_core::InfillPattern;
+    let p = Profile::from_json_text(
+        r#"{"infill_pattern":"crosshatch","infill_density":0.10,"wall_loops":2,"z_hop":true,"retraction_length":0.8}"#,
+    )
+    .expect("parse crosshatch profile");
+    assert_eq!(p.infill_pattern, InfillPattern::Lines);
+
+    let out = slice_file(Path::new(cube_path()), &p, &SliceOptions::default())
+        .expect("cube slices with crosshatch + smart z-hop");
+    let retracts = out.gcode.lines().filter(|l| l.starts_with("G1 E-")).count();
+    let z_moves = out
+        .gcode
+        .lines()
+        .filter(|l| l.starts_with("G0 Z") || l.starts_with("G1 Z"))
+        .count();
+    // Single-island 20mm cube (100 layers): infill-to-infill travels inside the cube
+    // should not retract or Z-hop (only ~3 role-transition retracts per layer).
+    let mut in_infill = false;
+    let mut infill_internal_retracts = 0usize;
+    let mut infill_internal_hops = 0usize;
+    let mut saw_first_infill_extrude = false;
+    for line in out.gcode.lines() {
+        if line == ";LAYER_CHANGE" {
+            in_infill = false;
+            saw_first_infill_extrude = false;
+        } else if let Some(t) = line.strip_prefix(";TYPE:") {
+            in_infill = t.trim() == "Infill";
+            saw_first_infill_extrude = false;
+        } else if in_infill {
+            if line.starts_with("G1 X") && line.contains(" E") {
+                saw_first_infill_extrude = true;
+            } else if saw_first_infill_extrude {
+                if line.starts_with("G1 E-") {
+                    infill_internal_retracts += 1;
+                } else if line.starts_with("G0 Z") {
+                    infill_internal_hops += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        infill_internal_retracts, 0,
+        "short same-island infill travels should not retract"
+    );
+    assert_eq!(
+        infill_internal_hops, 0,
+        "same-island infill travels should not Z-hop"
+    );
+    assert!(
+        retracts <= 350,
+        "too many retracts on single-island cube: {}",
+        retracts
+    );
+    assert!(
+        z_moves <= 750,
+        "too many Z moves on single-island cube: {}",
+        z_moves
+    );
+}

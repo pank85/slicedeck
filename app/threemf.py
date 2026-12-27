@@ -288,11 +288,21 @@ def read_info(source: Path | bytes) -> ThreeMfInfo:
 _INFILL_PATTERN_MAP = {
     "alignedrectilinear": "lines",
     "rectilinear": "lines",
+    "crosshatch": "lines",
+    "monotonic": "lines",
+    "monotonicline": "lines",
+    "zigzag": "lines",
     "line": "lines",
     "lines": "lines",
     "grid": "grid",
+    "cubic": "grid",
+    "adaptivecubic": "grid",
+    "supportcubic": "grid",
+    "honeycomb": "grid",
+    "3dhoneycomb": "grid",
     "gyroid": "gyroid",
     "triangles": "triangles",
+    "trihexagon": "triangles",
     "concentric": "concentric",
 }
 
